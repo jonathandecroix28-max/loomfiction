@@ -2,13 +2,11 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
-import basicSsl from '@vitejs/plugin-basic-ssl'
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    basicSsl(),
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
@@ -74,7 +72,7 @@ export default defineConfig({
           if (id.includes('lucide-react')) {
             return 'vendor-icons'
           }
-          if (/[\\/]node_modules[\\/](jszip|dompurify|idb|axios)[\\/]/.test(id)) {
+          if (/[\\/]node_modules[\\/](dompurify|idb|axios)[\\/]/.test(id)) {
             return 'vendor-utils'
           }
         },
