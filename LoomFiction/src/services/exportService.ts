@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import JSZip from 'jszip';
 import { offlineBookService } from './offlineBookService';
 import { offlineChapterService } from './offlineChapterService';
 
@@ -224,7 +225,6 @@ async function mapChunked<T, R>(
 }
 
 async function newZip() {
-  const { default: JSZip } = await import('jszip');
   return new JSZip();
 }
 
