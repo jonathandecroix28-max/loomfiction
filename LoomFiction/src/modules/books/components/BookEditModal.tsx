@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useUpdateBook } from '../hooks/useUpdateBook';
 import type { BookResponse } from '../../../types/book';
 import { CoverImageField } from '../../../components/images/CoverImageField';
+import { IconClose } from '../../../components/icons';
+import { useToast } from '../../../components/feedback/FeedbackProvider';
 
 interface BookEditModalProps {
   isOpen: boolean;
@@ -17,6 +19,7 @@ export function BookEditModal({ isOpen, onClose, book, onBookUpdated }: BookEdit
   const [urlError, setUrlError] = useState<string | null>(null);
   
   const { updateBook, isUpdating, error } = useUpdateBook();
+  const toast = useToast();
 
   const [prevInputs, setPrevInputs] = useState({ book, isOpen });
   if (prevInputs.book !== book || prevInputs.isOpen !== isOpen) {
@@ -56,7 +59,7 @@ export function BookEditModal({ isOpen, onClose, book, onBookUpdated }: BookEdit
       onBookUpdated(updatedBooksList);
       onClose();
     } else {
-      alert(error || "Erreur lors de la modification du roman.");
+      toast.error(error || "Erreur lors de la modification du roman.");
     }
   };
 
@@ -68,9 +71,10 @@ export function BookEditModal({ isOpen, onClose, book, onBookUpdated }: BookEdit
           <h2 className="text-2xl font-serif font-bold text-amber-100">Modifier le Grimoire</h2>
           <button 
             onClick={onClose}
+            aria-label="Fermer"
             className="text-amber-200/50 hover:text-amber-100 font-serif text-xl cursor-pointer"
           >
-            &times;
+            <IconClose className="size-5" aria-hidden="true" />
           </button>
         </div>
 

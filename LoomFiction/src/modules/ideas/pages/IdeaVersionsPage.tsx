@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useIdeaVersions } from '../hooks/useIdeaVersions';
 import { offlineIdeaService } from '../../../services/offlineIdeaService';
 import { offlineIdeaVersionService } from '../../../services/offlineIdeaVersionService';
 import type { IdeaVersionResponse } from '../../../types/ideaVersion';
 import { useParentItem, useVersionCompare } from '../../../hooks/versions/useVersionCompare';
+import { htmlToText } from '../../../utils/versions/htmlText';
 import {
   FeedbackBanner,
   MergeOptions,
@@ -15,8 +16,12 @@ import {
   VersionsLoading,
 } from '../../../components/versions/VersionParts';
 import { VersionList } from '../../../components/versions/VersionList';
-import { ComparePanel, CompareCards } from '../../../components/versions/ComparePanel';
-import { LineDiffView } from '../../../components/versions/LineDiffView';
+import { useConfirm } from '../../../components/feedback/FeedbackProvider';
+import { IconClose } from '../../../components/icons';
+
+import { ExplorerBridge } from '../../../hooks/explorerBridge';
+import { DiffView } from '../../../components/diff/DiffView';
+import { changeIdsOf, diffLines } from '../../../components/diff/diffRows';
 
 const MERGE_FIELDS = [
   { key: 'name', label: 'Nom' },
@@ -25,20 +30,15 @@ const MERGE_FIELDS = [
 
 const getDescription = (version: IdeaVersionResponse) => version.description ?? '';
 
-const renderText = (body: string) => body || 'Aucune description.';
-
-const BODY_CLASS =
-  'max-h-56 md:max-h-72 overflow-y-auto text-sm sm:text-base text-amber-100/90 font-serif whitespace-pre-wrap wrap-break-word leading-relaxed';
-
 export function IdeaVersionsPage() {
   const { ideaId, versionId } = useParams<{ ideaId: string; versionId?: string }>();
   const navigate = useNavigate();
+  const confirm = useConfirm();
 
   const numIdeaId = ideaId ? Number(ideaId) : null;
   const numVersionId = versionId ? Number(versionId) : null;
 
   const { versions, selectedVersion, isLoading, error, refetch } = useIdeaVersions(numIdeaId, numVersionId);
-
   const { item: idea, loading: ideaLoading } = useParentItem(numIdeaId, offlineIdeaService.getById);
 
   const compare = useVersionCompare({
@@ -46,14 +46,12 @@ export function IdeaVersionsPage() {
     selectedVersion,
     currentText: idea?.description || '',
     getText: getDescription,
+    richText: true,
   });
 
   const [mergeFields, setMergeFields] = useState({ name: true, description: true });
   const [isRestoring, setIsRestoring] = useState(false);
   const [feedback, setFeedback] = useState('');
-
-  const [hideEqualLines, setHideEqualLines] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
 
   useEffect(() => {
     if (!isLoading && !ideaLoading && (error || !idea)) {
@@ -103,7 +101,12 @@ export function IdeaVersionsPage() {
   };
 
   const handleDelete = async (version: IdeaVersionResponse) => {
-    if (!confirm(`Supprimer la version ${version.versionNumber} ?`)) return;
+    const ok = await confirm({
+      title: `Supprimer la version ${version.versionNumber} ?`,
+      message: 'Cette action est irréversible.',
+      tone: 'danger',
+    });
+    if (!ok) return;
 
     const success = await offlineIdeaVersionService.remove(version.id);
     if (success) {
@@ -114,17 +117,24 @@ export function IdeaVersionsPage() {
     setFeedback('Impossible de supprimer cette version.');
   };
 
+  const diffRows = useMemo(() => {
+    if (!compare.versionToCompare || !idea) return [];
+    const toLines = (html: string) => htmlToText(html).split('\n');
+    return diffLines(toLines(compare.versionToCompare.description || ''), toLines(idea.description || ''));
+  }, [compare.versionToCompare, idea]);
+  const changeIds = useMemo(() => changeIdsOf(diffRows), [diffRows]);
+
   if (isLoading || ideaLoading) return <VersionsLoading />;
   if (error || !idea) return <VersionsError message={error ?? 'Cette idée n’existe plus ou est introuvable.'} />;
 
   const { versionToCompare } = compare;
 
-  const displayRows = hideEqualLines 
-    ? compare.rows.filter(row => row.kind !== 'equal') 
-    : compare.rows;
-
   return (
-    <div className="min-h-[calc(100dvh-4rem)] bg-[#1c1411] text-[#fcf9f2] font-serif">
+    <div className="loom relative flex min-h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] items-start bg-[var(--c-page)] font-serif text-[var(--c-ink)]">
+      {/* Dit à l'explorateur commun quelle version est affichée (sinon il ne retient que l'adresse). */}
+      <ExplorerBridge section="versions" value={{ selectedVersionId: versionToCompare?.id ?? null }} />
+
+      <div className="min-w-0 flex-1 self-stretch">
       <VersionsHeader
         title="Versions de l’idée"
         subtitle={idea.name}
@@ -152,75 +162,37 @@ export function IdeaVersionsPage() {
           <VersionList
             versions={compare.visibleVersions}
             selectedId={selectedVersion?.id ?? null}
-            isRestoring={isRestoring}
             onView={(version) => navigate(`/ideas/${numIdeaId}/versions/${version.id}`)}
-            onMerge={handleMerge}
             onDelete={handleDelete}
           />
 
           {versionToCompare && (
-            <ComparePanel
-              mode={compare.compareMode}
-              onModeChange={compare.setCompareMode}
-              currentLeftLabel="Actuelle à gauche"
-            >
-              <CompareCards
-                mode={compare.compareMode}
-                current={{ label: 'Idée actuelle', name: idea.name, body: idea.description ?? '' }}
-                version={{ label: 'Version sélectionnée', name: versionToCompare.name, body: versionToCompare.description ?? '' }}
-                renderBody={renderText}
-                bodyClassName={BODY_CLASS}
-              />
-
-              <div className="border-t border-amber-900/30 pt-6 mt-2 flex flex-col gap-4">
-                <div className="flex flex-wrap items-center justify-between gap-4 font-sans">
-                  <div className="flex p-1 bg-neutral-950/50 rounded-lg border border-amber-900/30">
-                    <button
-                      onClick={() => setShowPreview(false)}
-                      className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${!showPreview ? 'bg-amber-700 text-amber-50 shadow-sm' : 'text-amber-200/70 hover:text-amber-200'}`}
-                    >
-                      Comparatif par ligne
-                    </button>
-                    <button
-                      onClick={() => setShowPreview(true)}
-                      className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${showPreview ? 'bg-amber-700 text-amber-50 shadow-sm' : 'text-amber-200/70 hover:text-amber-200'}`}
-                    >
-                      Aperçu de la fusion
-                    </button>
-                  </div>
-
-                  {!showPreview && (
-                    <label className="flex items-center gap-2 text-sm text-amber-200/80 cursor-pointer hover:text-amber-100 transition-colors">
-                      <input
-                        type="checkbox"
-                        checked={hideEqualLines}
-                        onChange={(e) => setHideEqualLines(e.target.checked)}
-                        className="rounded border-amber-900/50 bg-neutral-900 text-amber-600 focus:ring-amber-600/50 w-4 h-4 cursor-pointer"
-                      />
-                      Masquer les lignes identiques
-                    </label>
-                  )}
+            <section className="rounded-2xl sm:rounded-3xl border border-amber-900/25 bg-neutral-950/70 p-3 sm:p-6 shadow-xl space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] sm:text-xs uppercase tracking-[0.28em] text-amber-200/40 mb-1">Comparaison visuelle</p>
+                  <h2 className="text-xl sm:text-2xl font-bold text-amber-100">
+                    v{versionToCompare.versionNumber} {versionToCompare.name ? `- ${versionToCompare.name}` : ''} vs Idée Actuelle
+                  </h2>
                 </div>
-
-                {showPreview ? (
-                  <div className="p-5 rounded-xl border border-amber-900/30 bg-neutral-900/40">
-                    <h4 className="text-xs font-sans font-semibold text-amber-200/50 uppercase tracking-widest mb-4">
-                      Rendu final de la description
-                    </h4>
-                    <div className={BODY_CLASS}>
-                      {renderText(compare.mergeFor(versionToCompare))}
-                    </div>
-                  </div>
-                ) : (
-                  <LineDiffView
-                    rows={displayRows}
-                    choices={compare.choices}
-                    onChoose={compare.choose}
-                    help="Choisis pour chaque ligne modifiée celle à conserver."
-                    emptyMessage={hideEqualLines ? "Aucune différence trouvée (toutes les lignes identiques sont masquées)." : "Aucune ligne de description à comparer."}
-                  />
-                )}
+                <button
+                  onClick={() => navigate('/ideas')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-neutral-900 border border-amber-900/30 rounded-lg text-xs font-sans text-amber-200 hover:bg-neutral-800 transition-colors"
+                >
+                  <IconClose className="size-3.5" />
+                  Fermer
+                </button>
               </div>
+
+              {/* Comparaison en lecture seule : l’ancienne version à gauche, l’idée actuelle à droite */}
+              <DiffView
+                embedded
+                className="h-[22rem] sm:h-[26rem]"
+                rows={diffRows}
+                changeIds={changeIds}
+                oldLabel={`v${versionToCompare.versionNumber}${versionToCompare.name ? ` - ${versionToCompare.name}` : ''}`}
+                currentLabel="Idée actuelle"
+              />
 
               <MergeOptions
                 fields={MERGE_FIELDS}
@@ -228,11 +200,13 @@ export function IdeaVersionsPage() {
                 onChange={setMergeFields}
                 onMerge={() => handleMerge(versionToCompare)}
                 isRestoring={isRestoring}
+                actionLabel={`Appliquer la v${versionToCompare.versionNumber} à l’idée`}
               />
-            </ComparePanel>
+            </section>
           )}
         </div>
       </main>
+      </div>
     </div>
   );
 }

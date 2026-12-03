@@ -163,13 +163,25 @@ function remember<T>(cache: Map<string, T>, key: string, compute: () => T): T {
 }
 
 
-const BLANK_PARAGRAPH = /<p(?:\s[^>]*)?>(?:\s|&nbsp;|<br(?:\s[^>]*)?\/?>)*<\/p>/gi;
+function replaceBlankParagraphs(html: string): string {
+  const container = document.createElement('div');
+  container.innerHTML = html;
+
+  container.querySelectorAll('p').forEach((paragraph) => {
+    const text = (paragraph.textContent ?? '').replace(/\u00A0/g, ' ').replace(/\s+/g, '').trim();
+    if (!text) {
+      paragraph.innerHTML = '<br />';
+    }
+  });
+
+  return container.innerHTML;
+}
 
 function normalizeContent(raw: string): string {
   return remember(htmlCache, raw || '', () => {
     const text = raw || '';
     if (looksLikeHtml(text)) {
-      return DOMPurify.sanitize(text).replace(BLANK_PARAGRAPH, '<p class="blank"><br /></p>');
+      return replaceBlankParagraphs(DOMPurify.sanitize(text));
     }
 
     return text
@@ -330,7 +342,6 @@ function markdownBlocks(parent: Node, depth = 0): string[] {
       const text = Array.from(element.childNodes).map(markdownInline).join('').trim();
       if (text) blocks.push(text);
     } else if (/^h[1-6]$/.test(tag)) {
-      // Le titre du chapitre est en "##" : les titres internes descendent d'un cran
       const level = Math.min(6, Number(tag[1]) + 2);
       const text = Array.from(element.childNodes).map(markdownInline).join('').trim();
       if (text) blocks.push(`${'#'.repeat(level)} ${text}`);
@@ -448,7 +459,6 @@ function printHtml(html: string, title: string): Promise<void> {
       win.print();
       resolve();
 
-      // Filet de sécurité : certains navigateurs mobiles n'émettent pas "afterprint"
       setTimeout(cleanup, 120_000);
     };
 
@@ -1014,5 +1024,3 @@ export async function exportBook(
       return;
   }
 }
-
-//P.S: à optimiser

@@ -2,56 +2,59 @@ import { useState, useEffect, useCallback } from 'react';
 import { offlineChapterService } from '../../../services/offlineChapterService';
 import type { ChapterResponse } from '../../../types/chapter';
 
+type ChaptersResult = {
+  bookId: number;
+  chapters: ChapterResponse[];
+  error: string | null;
+};
+
+const NO_CHAPTERS: ChapterResponse[] = [];
+
 export function useChapters(bookId: number | null) {
-  const [chapters, setChapters] = useState<ChapterResponse[]>([]);
-  const [isLoadingChapters, setIsLoadingChapters] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<ChaptersResult | null>(null);
 
-  const [prevBookId, setPrevBookId] = useState(bookId);
-  if (bookId !== prevBookId) {
-    setPrevBookId(bookId);
-    if (bookId) {
-      setIsLoadingChapters(true);
-      setError(null);
-    }
-  }
-
-  const fetchChapters = useCallback(async () => {
-    if (!bookId) return;
+  const load = useCallback(async (id: number): Promise<ChaptersResult> => {
     try {
-      setIsLoadingChapters(true);
-      setError(null);
-      const data = await offlineChapterService.getByBookId(bookId);
-      setChapters(data);
+      const data = await offlineChapterService.getByBookId(id);
+      return { bookId: id, chapters: data, error: null };
     } catch (err) {
-      console.error("Erreur de chargement des chapitres :", err);
-      setError("Impossible de charger les chapitres.");
-    } finally {
-      setIsLoadingChapters(false);
+      console.error('Erreur de chargement des chapitres :', err);
+      return { bookId: id, chapters: [], error: 'Impossible de charger les chapitres.' };
     }
-  }, [bookId]);
+  }, []);
 
   useEffect(() => {
     if (!bookId) return;
     let cancelled = false;
 
-    offlineChapterService
-      .getByBookId(bookId)
-      .then((data) => {
-        if (!cancelled) setChapters(data);
-      })
-      .catch((err) => {
-        console.error("Erreur de chargement des chapitres :", err);
-        if (!cancelled) setError("Impossible de charger les chapitres.");
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingChapters(false);
-      });
+    void load(bookId).then((next) => {
+      if (!cancelled) setResult(next);
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [bookId]);
+  }, [bookId, load]);
 
-  return { chapters, isLoadingChapters, error, setChapters, refetch: fetchChapters };
+  const refetch = useCallback(async () => {
+    if (!bookId) return;
+    setResult(await load(bookId));
+  }, [bookId, load]);
+
+  const setChapters = useCallback(
+    (next: ChapterResponse[]) => {
+      if (bookId) setResult({ bookId, chapters: next, error: null });
+    },
+    [bookId],
+  );
+
+  const current = result && result.bookId === bookId ? result : null;
+
+  return {
+    chapters: current ? current.chapters : NO_CHAPTERS,
+    isLoadingChapters: !!bookId && !current,
+    error: current ? current.error : null,
+    setChapters,
+    refetch,
+  };
 }

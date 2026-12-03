@@ -1,193 +1,295 @@
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEditor, EditorContent } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import type { Editor } from '@tiptap/core';
+import { useNavigate } from 'react-router-dom';
 import type { IdeaResponse } from '../../../types/idea';
+import type { SheetResponse } from '../../../types/sheet';
+import { offlineSheetService } from '../../../services/offlineSheetService';
+import { offlineIdeaService } from '../../../services/offlineIdeaService';
+import { useLatestGetter } from '../../../hooks/useLatestGetter';
+import { createSheetMentionExtension } from '../../editor/extensions/SheetMention';
+import { setupMentionPopovers } from '../../editor/utils/setupMentionPopovers';
+import { filterMentionableSheets, isSheetMentionable, type MentionScope } from '../../editor/utils/mentionScope';
+import { htmlToText } from '../../../utils/versions/htmlText';
+import { IconDelete, IconDown, IconEdit, IconUp } from '../../../components/icons';
+import { ActionMenu } from './ActionMenu';
+import { toUpsert } from '../sheetLinks';
+import { useToast } from '../../../components/feedback/FeedbackProvider';
+import { notifyDataChanged } from '../../../hooks/useDataChanged';
 
 interface SheetCardItemProps {
   card: IdeaResponse;
   index: number;
   total: number;
+  autoFocus?: boolean;
   onMove: (index: number, delta: -1 | 1) => void;
-  onEdit: (card: IdeaResponse) => void;
-  onVersions: (card: IdeaResponse) => void;
   onDelete: (card: IdeaResponse) => void;
-  onSaveDescription: (
-    card: IdeaResponse,
-    description: string,
-  ) => Promise<boolean>;
+  onSaveDescription: (card: IdeaResponse, description: string) => Promise<boolean>;
+  onEditorChange?: (cardId: number, editor: Editor | null) => void;
+  onCardUpdated: () => void;
+  /** Roman de la fiche + table fiche → roman : limite les mentions au même roman. */
+  mentionScope: MentionScope;
 }
 
-const btn =
-  'flex min-h-10 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-30 sm:min-h-9 sm:py-1.5';
+type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+const SAVE_DELAY = 900;
+const iconBtn =
+  'touch-target inline-flex min-w-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 transition disabled:cursor-not-allowed disabled:opacity-30';
 
 export function SheetCardItem({
   card,
   index,
   total,
   onMove,
-  onEdit,
-  onVersions,
   onDelete,
   onSaveDescription,
+  onEditorChange,
+  onCardUpdated,
+  mentionScope,
 }: SheetCardItemProps) {
-  const [isEditingDescription, setIsEditingDescription] = useState(false);
-  const [draftDescription, setDraftDescription] = useState(card.description || '');
-  const [isSavingDescription, setIsSavingDescription] = useState(false);
+  const navigate = useNavigate();
+  const toast = useToast();
+  const incoming = card.description ?? '';
+  const [state, setState] = useState<SaveState>('idle');
+  const [isEmpty, setIsEmpty] = useState(() => htmlToText(incoming).trim() === '');
+  const [sheets, setSheets] = useState<SheetResponse[]>([]);
 
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(card.name);
 
-  const [prevDescription, setPrevDescription] = useState(card.description);
-  if (card.description !== prevDescription) {
-    setPrevDescription(card.description);
-    setDraftDescription(card.description || '');
-  }
+  const cardContainerRef = useRef<HTMLDivElement>(null);
+  const mentionableSheets = useMemo(() => filterMentionableSheets(sheets, mentionScope), [sheets, mentionScope]);
+  const getSheets = useLatestGetter(mentionableSheets);
+  const getMentionScope = useLatestGetter(mentionScope);
 
-  const startEditing = () => {
-    setDraftDescription(card.description || '');
-    setIsEditingDescription(true);
+  const valueRef = useRef(incoming);
+  const savedRef = useRef(incoming);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cardRef = useRef(card);
+  const saveRef = useRef(onSaveDescription);
+
+  useLayoutEffect(() => {
+    cardRef.current = card;
+    saveRef.current = onSaveDescription;
+  }, [card, onSaveDescription]);
+
+  useEffect(() => {
+    void offlineSheetService.getAll().then(setSheets);
+  }, []);
+
+  const flush = async () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const next = valueRef.current;
+    if (next === savedRef.current) return;
+
+    setState('saving');
+    const ok = await saveRef.current(cardRef.current, next);
+    if (!ok) {
+      setState('error');
+      return;
+    }
+    savedRef.current = next;
+    setState(valueRef.current === next ? 'saved' : 'idle');
   };
 
-  const cancelEditing = () => {
-    setDraftDescription(card.description || '');
-    setIsEditingDescription(false);
+  const flushRef = useRef(flush);
+  useLayoutEffect(() => {
+    flushRef.current = flush;
+  }, []);
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit,
+      createSheetMentionExtension(getSheets, {
+        // Tant que la table des romans n'est pas chargée, on ne touche à rien (collage inclus).
+        isSheetMentionable: (sheetId) => {
+          const scope = getMentionScope();
+          return !scope.ready || isSheetMentionable(sheetId, scope);
+        },
+      }),
+    ],
+    content: incoming,
+    editorProps: {
+      attributes: {
+        class:
+          'block w-full rounded-xl border border-transparent bg-transparent px-3 py-2 font-serif leading-relaxed text-amber-200/90 transition focus:border-amber-600/60 focus:bg-neutral-900/60 focus:outline-none min-h-[4rem]',
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      const text = ed.getHTML();
+      valueRef.current = text;
+      setIsEmpty(ed.isEmpty);
+      setState('idle');
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => void flushRef.current(), SAVE_DELAY);
+    },
+  });
+
+  useEffect(() => {
+    if (!cardContainerRef.current || !editor) return;
+    
+    const tippyDelegate = setupMentionPopovers(
+      cardContainerRef.current, 
+      (path: string) => navigate(path), 
+      editor
+    );
+    
+    return () => tippyDelegate.destroy();
+  }, [editor, navigate]);
+
+  useEffect(() => {
+    if (!editor) return;
+    onEditorChange?.(card.id, editor);
+    return () => onEditorChange?.(card.id, null);
+  }, [editor, card.id, onEditorChange]);
+
+  const startRenaming = () => {
+    setDraftTitle(card.name);
+    setIsRenaming(true);
   };
 
-  const saveDescription = async () => {
-    if (isSavingDescription) return;
+  const saveTitle = async () => {
+    const newName = draftTitle.trim();
+    if (!newName || newName === card.name) {
+      setIsRenaming(false);
+      setDraftTitle(card.name);
+      return;
+    }
 
-    setIsSavingDescription(true);
     try {
-      const saved = await onSaveDescription(card, draftDescription);
-      if (saved) setIsEditingDescription(false);
-    } finally {
-      setIsSavingDescription(false);
+      await offlineIdeaService.update(card.id, {
+        ...toUpsert(card),
+        name: newName,
+      });
+      setIsRenaming(false);
+      toast.success('Caractéristique renommée');
+      onCardUpdated();
+      notifyDataChanged('sheet-page');
+    } catch (err) {
+      console.error('Erreur renommage caractéristique :', err);
+      toast.error('Impossible de renommer la caractéristique.');
     }
   };
 
   return (
-    <div className="rounded-2xl border border-amber-900/25 bg-neutral-950/70 p-4 shadow-xl sm:p-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <h3 className="min-w-0 break-words font-serif text-xl font-bold text-amber-100">
-          {card.name}
-        </h3>
-
-        <div className="grid w-full grid-cols-5 gap-2 font-sans sm:flex sm:w-auto sm:shrink-0 sm:flex-wrap sm:items-center">
-          <button
-            disabled={index === 0}
-            onClick={() => onMove(index, -1)}
-            aria-label="Monter la carte"
-            title="Monter"
-            className={`${btn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
-          >
-            <span aria-hidden="true" className="text-base">↑</span>
-            <span className="hidden sm:inline">Monter</span>
-          </button>
-
-          <button
-            disabled={index === total - 1}
-            onClick={() => onMove(index, 1)}
-            aria-label="Descendre la carte"
-            title="Descendre"
-            className={`${btn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
-          >
-            <span aria-hidden="true" className="text-base">↓</span>
-            <span className="hidden sm:inline">Descendre</span>
-          </button>
-
-          <button
-            onClick={() => onVersions(card)}
-            aria-label="Voir les versions"
-            title="Versions"
-            className={`${btn} border-amber-900/30 bg-amber-950/80 text-amber-200 hover:bg-amber-900`}
-          >
-            <span aria-hidden="true" className="text-base">↶</span>
-            <span className="hidden sm:inline">Versions</span>
-          </button>
-
-          <button
-            onClick={() => onEdit(card)}
-            aria-label="Éditer la carte"
-            title="Éditer"
-            className={`${btn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
-          >
-            <span aria-hidden="true" className="text-base">✎</span>
-            <span className="hidden sm:inline">Éditer</span>
-          </button>
-
-          <button
-            onClick={() => onDelete(card)}
-            aria-label="Supprimer la carte"
-            title="Supprimer"
-            className={`${btn} border-red-900/30 bg-red-950/50 text-red-300 hover:bg-red-900/80`}
-          >
-            <span aria-hidden="true" className="text-base">🗑</span>
-            <span className="hidden sm:inline">Supprimer</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-3 border-t border-amber-900/20 pt-3">
-        {isEditingDescription ? (
-          <div className="space-y-3">
-            <textarea
-              autoFocus
-              value={draftDescription}
-              onChange={(event) => setDraftDescription(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  cancelEditing();
-                }
-                if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                  event.preventDefault();
-                  void saveDescription();
-                }
+    <div ref={cardContainerRef} className="rounded-2xl border border-amber-900/25 bg-neutral-950/70 p-4 shadow-xl sm:p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {isRenaming ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveTitle();
               }}
-              aria-label={`Modifier la description de ${card.name}`}
-              placeholder="Écrire la description..."
-              rows={5}
-              className="min-h-32 w-full resize-y rounded-xl border border-amber-800/50 bg-neutral-900 px-3 py-3 font-sans text-sm leading-relaxed text-amber-100 outline-none focus:border-amber-600 focus:ring-1 focus:ring-amber-600"
-            />
-
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                className="w-full rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-1 font-serif text-lg font-bold text-amber-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+              />
+              <button
+                type="submit"
+                className="touch-target cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-3 py-1.5 text-xs font-medium text-amber-50 hover:bg-amber-600"
+              >
+                OK
+              </button>
               <button
                 type="button"
-                onClick={cancelEditing}
-                disabled={isSavingDescription}
-                className="min-h-10 cursor-pointer rounded-lg border border-amber-900/30 px-4 py-2 text-sm text-amber-200/80 hover:bg-neutral-900 disabled:opacity-50"
+                onClick={() => {
+                  setIsRenaming(false);
+                  setDraftTitle(card.name);
+                }}
+                className="touch-target cursor-pointer rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-neutral-800"
               >
                 Annuler
               </button>
+            </form>
+          ) : (
+            <h3 className="font-serif text-lg font-bold text-amber-100 wrap-break-word sm:text-xl">{card.name}</h3>
+          )}
 
-              <button
-                type="button"
-                onClick={() => void saveDescription()}
-                disabled={isSavingDescription}
-                className="min-h-10 cursor-pointer rounded-lg border border-amber-700 bg-amber-800 px-4 py-2 text-sm font-medium text-amber-50 hover:bg-amber-700 disabled:cursor-wait disabled:opacity-50"
-              >
-                {isSavingDescription ? 'Enregistrement...' : 'Enregistrer'}
-              </button>
-            </div>
+          <p role="status" className={`mt-0.5 h-4 font-sans text-[11px] ${state === 'error' ? 'text-red-400' : 'text-amber-200/50'}`}>
+            {state === 'saving' && 'Enregistrement…'}
+            {state === 'saved' && 'Enregistré'}
+            {state === 'error' && (
+              <>
+                Échec de l’enregistrement.{' '}
+                <button type="button" onClick={() => void flush()} className="cursor-pointer underline">
+                  Réessayer
+                </button>
+              </>
+            )}
+          </p>
+        </div>
 
-            <p className="text-xs text-amber-200/40">
-              Astuce : Ctrl + Entrée pour enregistrer, Échap pour annuler.
-            </p>
-          </div>
-        ) : (
+        <div className="hidden shrink-0 items-center gap-1.5 font-sans sm:flex">
           <button
             type="button"
-            onClick={startEditing}
-            aria-label={`Toucher pour modifier la description de ${card.name}`}
-            className="block min-h-10 w-full cursor-text rounded-lg text-left transition hover:bg-amber-950/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-700"
+            disabled={index === 0}
+            onClick={() => onMove(index, -1)}
+            aria-label="Monter la carte"
+            className={`${iconBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
           >
-            {card.description?.trim() ? (
-              <span className="block whitespace-pre-wrap break-words py-1 leading-relaxed text-amber-200/80">
-                {card.description}
-              </span>
-            ) : (
-              <span className="block py-1 italic text-amber-200/50">
-                À compléter… (toucher pour écrire)
-              </span>
-            )}
+            <IconUp className="size-4" aria-hidden="true" />
           </button>
-        )}
+          <button
+            type="button"
+            disabled={index === total - 1}
+            onClick={() => onMove(index, 1)}
+            aria-label="Descendre la carte"
+            className={`${iconBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
+          >
+            <IconDown className="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={startRenaming}
+            aria-label="Modifier le titre"
+            className={`${iconBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
+          >
+            <IconEdit className="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(card)}
+            aria-label="Supprimer la carte"
+            className={`${iconBtn} border-red-900/30 bg-red-950/50 text-red-300 hover:bg-red-900/80`}
+          >
+            <IconDelete className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <ActionMenu
+          className="shrink-0 sm:hidden"
+          label={`Actions de la carte ${card.name}`}
+          items={[
+            { key: 'up', label: 'Monter', icon: IconUp, disabled: index === 0, onSelect: () => onMove(index, -1) },
+            { key: 'down', label: 'Descendre', icon: IconDown, disabled: index === total - 1, onSelect: () => onMove(index, 1) },
+            { key: 'edit', label: 'Modifier le titre', icon: IconEdit, onSelect: startRenaming },
+            { key: 'delete', label: 'Supprimer la carte', icon: IconDelete, danger: true, separatorBefore: true, onSelect: () => onDelete(card) },
+          ]}
+        />
+      </div>
+
+      <div className="mt-3 border-t border-amber-900/20 pt-3">
+        <div className="relative">
+          {isEmpty && (
+            <p
+              aria-hidden="true"
+              className="pointer-events-none absolute left-[calc(0.75rem+1px)] right-3 top-[calc(0.5rem+1px)] font-serif italic leading-relaxed text-amber-200/35"
+            >
+              À compléter… écrivez directement ici (@ pour citer une fiche)
+            </p>
+          )}
+          <EditorContent editor={editor} />
+        </div>
       </div>
     </div>
   );
