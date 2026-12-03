@@ -1,4 +1,4 @@
-import { labelClass, sectionClass } from '../../../utils/export/ui';
+import { fieldClass } from '../../../utils/export/exportStyles';
 
 type Props = {
   author: string;
@@ -11,6 +11,29 @@ type Props = {
   onSpacedParagraphs: (value: boolean) => void;
 };
 
+function OptionSwitch({
+  checked,
+  onChange,
+  label,
+  hint,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  label: string;
+  hint?: string;
+}) {
+  return (
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl px-1 py-1.5 font-sans transition-colors hover:bg-neutral-900/50">
+      <input type="checkbox" className="sr-only" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <span className="ld-switch mt-0.5" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="block text-sm text-amber-100">{label}</span>
+        {hint && <span className="block text-xs text-amber-200/55">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
 export function ExportOptions({
   author,
   onAuthor,
@@ -22,40 +45,30 @@ export function ExportOptions({
   onSpacedParagraphs,
 }: Props) {
   return (
-    <section className={sectionClass}>
+    <>
       <div>
-        <label htmlFor="export-author" className={`${labelClass} mb-1.5`}>Auteur (facultatif)</label>
+        <label htmlFor="export-author" className="mb-1.5 block font-sans text-xs text-amber-200/70">
+          Auteur (facultatif)
+        </label>
         <input
           id="export-author"
           value={author}
           onChange={(event) => onAuthor(event.target.value)}
           placeholder="Ton nom ou ton pseudo"
-          className="w-full rounded-xl border border-amber-900/30 bg-neutral-900 px-4 py-2.5 text-amber-100 placeholder:text-amber-200/30 focus:outline-none focus:ring-1 focus:ring-amber-500"
+          className={fieldClass}
         />
       </div>
 
-      <label className="flex items-center gap-2 text-sm text-amber-200/80 cursor-pointer">
-        <input type="checkbox" checked={titlePage} onChange={(event) => onTitlePage(event.target.checked)} />
-        Ajouter une page de titre
-      </label>
-
-      <label className="flex items-center gap-2 text-sm text-amber-200/80 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={chapterNumbers}
-          onChange={(event) => onChapterNumbers(event.target.checked)}
-        />
-        Afficher les numéros de chapitre
-      </label>
-
-      <label className="flex items-center gap-2 text-sm text-amber-200/80 cursor-pointer">
-        <input
-          type="checkbox"
+      <div className="space-y-0.5">
+        <OptionSwitch checked={titlePage} onChange={onTitlePage} label="Ajouter une page de titre" />
+        <OptionSwitch checked={chapterNumbers} onChange={onChapterNumbers} label="Afficher les numéros de chapitre" />
+        <OptionSwitch
           checked={spacedParagraphs}
-          onChange={(event) => onSpacedParagraphs(event.target.checked)}
+          onChange={onSpacedParagraphs}
+          label="Espacer les paragraphes"
+          hint="Désactivé : retrait de première ligne, comme dans un livre imprimé."
         />
-        Espacer les paragraphes (sinon : retrait de première ligne)
-      </label>
-    </section>
+      </div>
+    </>
   );
 }

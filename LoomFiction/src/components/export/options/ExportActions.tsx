@@ -1,6 +1,7 @@
 import type { Status } from '../../../hooks/export/useExportActions';
 import { StatusBanner } from '../StatusBanner';
 import { IconCopy } from '../../icons';
+import { primaryBtn, secondaryBtn } from '../../../utils/export/exportStyles';
 
 type Props = {
   status: Status;
@@ -14,6 +15,12 @@ type Props = {
   onCopy: () => void;
 };
 
+/** Libellé du bouton d'export, partagé avec la barre fixe des petits écrans. */
+export function exportButtonLabel(busy: boolean, progress: Props['progress'], formatLabel?: string) {
+  if (!busy) return `Exporter en ${formatLabel}`;
+  return progress && progress.total > 1 ? `Préparation… ${progress.done}/${progress.total}` : 'Préparation…';
+}
+
 export function ExportActions({
   status,
   busy,
@@ -26,43 +33,45 @@ export function ExportActions({
   onCopy,
 }: Props) {
   const disabled = busy || copying || !canAct;
-
-  const exportLabel = busy
-    ? progress && progress.total > 1
-      ? `Préparation… ${progress.done}/${progress.total}`
-      : 'Préparation…'
-    : `Exporter en ${formatLabel}`;
+  const showProgress = busy && !!progress && progress.total > 1;
 
   return (
-    <section className="space-y-3">
-      <StatusBanner status={status} />
+    <div className="space-y-3">
+      {/* Sur les petits écrans, le message est affiché dans la barre fixe du bas de page. */}
+      <div className="hidden lg:block">
+        <StatusBanner status={status} />
+      </div>
 
-      <button
-        type="button"
-        onClick={onExport}
-        disabled={disabled}
-        className="w-full px-4 py-3.5 rounded-xl bg-amber-700 hover:bg-amber-600 text-amber-50 font-medium transition-colors shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {exportLabel}
+      {/* Sur les petits écrans, le bouton d'export est dans la barre fixe du bas de page. */}
+      <button type="button" onClick={onExport} disabled={disabled} className={`${primaryBtn} hidden w-full py-3.5 lg:flex`}>
+        {exportButtonLabel(busy, progress, formatLabel)}
       </button>
 
-      <button
-        type="button"
-        onClick={onCopy}
-        disabled={disabled}
-        className="w-full px-4 py-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-amber-900/30 text-amber-200 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {copying ? 'Copie…' : (
-          <span className="inline-flex items-center gap-1.5">
+      {showProgress && progress && (
+        <div
+          className="h-1.5 overflow-hidden rounded-full bg-neutral-900"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={progress.total}
+          aria-valuenow={progress.done}
+          aria-label="Préparation de l’export"
+        >
+          <div className="h-full rounded-full bg-amber-600 transition-[width] duration-300" style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+        </div>
+      )}
+
+      <button type="button" onClick={onCopy} disabled={disabled} className={`${secondaryBtn} w-full`}>
+        {copying ? (
+          'Copie…'
+        ) : (
+          <>
             <IconCopy className="size-4" aria-hidden="true" />
             Copier le texte (pour le coller ailleurs)
-          </span>
+          </>
         )}
       </button>
 
-      {showSelectHint && (
-        <p className="text-xs text-amber-200/50 text-center">Sélectionne au moins un chapitre.</p>
-      )}
-    </section>
+      {showSelectHint && <p className="text-center font-sans text-xs text-amber-200/55">Sélectionne au moins un chapitre.</p>}
+    </div>
   );
 }
