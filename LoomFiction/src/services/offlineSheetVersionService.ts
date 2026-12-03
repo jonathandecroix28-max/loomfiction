@@ -13,17 +13,31 @@ interface SheetVersionsDB extends DBSchema {
 
 let dbPromise: Promise<IDBPDatabase<SheetVersionsDB>> | null = null;
 
-function getDb() {
+export function getSheetVersionsDb() {
   if (!dbPromise) {
-    dbPromise = openDB<SheetVersionsDB>('loomfiction-sheet-versions', 1, {
-      upgrade(db) {
-        const store = db.createObjectStore('versions', { keyPath: 'id', autoIncrement: true });
-        store.createIndex('by_sheet', 'sheetId');
+    dbPromise = openDB<SheetVersionsDB>('loomfiction-sheet-versions', 2, {
+      upgrade(db, _oldVersion, _newVersion, transaction) {
+        const store = db.objectStoreNames.contains('versions')
+          ? transaction.objectStore('versions')
+          : db.createObjectStore('versions', { keyPath: 'id', autoIncrement: true });
+        if (!store.indexNames.contains('by_sheet')) store.createIndex('by_sheet', 'sheetId');
       },
+      blocking(_currentVersion, _blockedVersion, event) {
+        (event.target as IDBDatabase).close();
+        dbPromise = null;
+      },
+      terminated() {
+        dbPromise = null;
+      },
+    }).catch((error) => {
+      dbPromise = null;
+      throw error;
     });
   }
   return dbPromise;
 }
+
+const getDb = getSheetVersionsDb;
 
 const byOrder = (a: IdeaResponse, b: IdeaResponse) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
 

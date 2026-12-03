@@ -72,7 +72,7 @@ export default defineConfig({
           if (id.includes('lucide-react')) {
             return 'vendor-icons'
           }
-          if (/[\\/]node_modules[\\/](jszip|dompurify|idb|axios)[\\/]/.test(id)) {
+          if (/[\\/]node_modules[\\/](dompurify|idb|axios)[\\/]/.test(id)) {
             return 'vendor-utils'
           }
         },

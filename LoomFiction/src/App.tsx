@@ -14,6 +14,7 @@ import VersionsHubPage from './pages/VersionsHubPage';
 import { SheetPage } from './modules/sheets/pages/SheetPage';
 // import DonatePage from './pages/DonatePage';
 import ExportPage from './pages/ExportPage';
+import LocalSyncPage from './pages/LocalSyncPage';
 import { SheetVersionsPage } from './modules/sheets/pages/SheetVersionPage';
 import { FeedbackProvider } from './components/feedback/FeedbackProvider';
 import { AppExplorer } from './components/explorer/AppExplorer';
@@ -78,6 +79,7 @@ function AppContent() {
           {/* <Route path="/support" element={<SupportPage />} /> */}
           <Route path="/ideas/libres" element={<IsolatedIdeasPage />} />
           <Route path="/github" element={<a href="https://github.com/jonathandecroix28-max/loomfiction" target="_blank" rel="noopener noreferrer">GitHub</a>} />
+          <Route path="/sync" element={<LocalSyncPage />} />
 
           {/* Route 404 */}
           <Route path="/404" element={<NotFound />} />

@@ -1,9 +1,10 @@
 import axios from 'axios';
+import { createId } from '../utils/id';
 
 function getDeviceId(): string {
   let deviceId = localStorage.getItem('plotweaver_device_id');
   if (!deviceId) {
-    deviceId = crypto.randomUUID();
+    deviceId = createId();
     localStorage.setItem('plotweaver_device_id', deviceId);
   }
   return deviceId;
