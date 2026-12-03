@@ -2,6 +2,7 @@ import type { Status } from '../../../hooks/export/useExportActions';
 import { StatusBanner } from '../StatusBanner';
 import { IconCopy } from '../../icons';
 import { primaryBtn, secondaryBtn } from '../../../utils/export/exportStyles';
+import { exportButtonLabel } from '../../../utils/export/exportButtonLabel';
 
 type Props = {
   status: Status;
@@ -14,12 +15,6 @@ type Props = {
   onExport: () => void;
   onCopy: () => void;
 };
-
-/** Libellé du bouton d'export, partagé avec la barre fixe des petits écrans. */
-export function exportButtonLabel(busy: boolean, progress: Props['progress'], formatLabel?: string) {
-  if (!busy) return `Exporter en ${formatLabel}`;
-  return progress && progress.total > 1 ? `Préparation… ${progress.done}/${progress.total}` : 'Préparation…';
-}
 
 export function ExportActions({
   status,

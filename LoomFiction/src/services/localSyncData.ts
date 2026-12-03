@@ -1,5 +1,7 @@
 import { openDB } from 'idb';
 import type { LocalDatabaseSnapshot } from './localSync';
+import { getDb } from '../db/loomfictionDb';
+import { getSheetVersionsDb } from '../services/offlineSheetVersionService';
 
 export const LOCAL_STORE_NAMES = [
   'books', 'chapters', 'chapterVersions', 'ideas', 'ideaVersions',
@@ -15,6 +17,11 @@ interface TimestampedRecord {
 
 const MAIN_DB = 'LoomFiction';
 const EXTRA_DATABASES = ['loomfiction-sheet-versions'];
+
+async function ensureDatabases(): Promise<void> {
+  await getDb();
+  await getSheetVersionsDb();
+}
 
 function recordKey(record: Record<string, unknown>, fallbackIndex: number): string {
   if ('id' in record && record.id != null) return String(record.id);
@@ -75,6 +82,7 @@ function mergeRecordList(local: unknown[], remote: unknown[], storeName: string)
 }
 
 async function readKnownStores(): Promise<Record<string, unknown[]>> {
+  await ensureDatabases();
   const result: Record<string, unknown[]> = {};
 
   const main = await openDB(MAIN_DB);
@@ -114,6 +122,7 @@ export async function mergeLocalSnapshot(remote: LocalDatabaseSnapshot): Promise
     throw new Error('Format de snapshot LoomFiction inconnu.');
   }
 
+  await ensureDatabases();
   let mergedRecords = 0;
 
   for (const [storeName, remoteRows] of Object.entries(remote.stores)) {
@@ -157,11 +166,7 @@ export async function mergeLocalSnapshot(remote: LocalDatabaseSnapshot): Promise
     const localRows = await store.getAll();
     const merged = mergeRecordList(localRows, remoteRows, storeName);
 
-    if (storeName === 'outbox') {
-      for (const item of merged) await store.put(item);
-    } else {
-      for (const item of merged) await store.put(item);
-    }
+    for (const item of merged) await store.put(item);
 
     await transaction.done;
     database.close();
