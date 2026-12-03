@@ -20,15 +20,7 @@ export function ExplorerNav({ onClose }: { onClose?: () => void }) {
       aria-label="Navigation principale"
       className="flex shrink-0 items-center gap-1 border-b border-amber-900/40 bg-[var(--c-surface-2)] px-2 py-1.5"
     >
-      <button
-        type="button"
-        onClick={() => go('/books')}
-        aria-label="LoomFiction, retour à la bibliothèque"
-        title="LoomFiction"
-        className="mr-1 flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-amber-800 font-serif text-lg font-bold text-amber-50 shadow-sm transition hover:bg-amber-700 sm:size-9"
-      >
-        L
-      </button>
+
 
       {NAV_ITEMS.map(({ key, label, Icon, path }) => {
         const active = isNavActive(key, pathname);

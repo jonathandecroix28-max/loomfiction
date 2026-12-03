@@ -1,3 +1,4 @@
+import { createId } from '../../../utils/id';
 import type { Annotation } from './types';
 
 const storageKey = (chapterId: number) => `loomfiction:annotations:${chapterId}`;
@@ -38,7 +39,5 @@ export function saveAnnotations(chapterId: number, items: Annotation[]): boolean
 }
 
 export function newAnnotationId(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return createId();
 }
