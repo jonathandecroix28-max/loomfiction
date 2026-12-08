@@ -18,17 +18,39 @@ export function looksLikeHtml(text: string): boolean {
   return HTML_TAG.test(text);
 }
 
+const escapeText = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 export function sanitizeRichHtml(dirtyHtml: string): string {
   if (!dirtyHtml) return '';
-  if (typeof window === 'undefined') return dirtyHtml;
+  // Hors navigateur (SSR, tests sans DOM) : jamais de HTML brut, uniquement du texte échappé.
+  if (typeof window === 'undefined') return escapeText(stripTagsFallback(dirtyHtml));
   return DOMPurify.sanitize(dirtyHtml, {
     USE_PROFILES: { html: true },
     ADD_ATTR: ['data-type', 'data-id', 'data-label'],
   });
 }
 
-function stripTagsFallback(html: string): string {
-  let sanitized = html.replace(UNSAFE_HTML_TAGS, ' ');
+const MENTION_AT_SPAN = /<span\b[^>]*\bmention-at\b[^>]*>\s*@\s*<\/span>/gi;
+const MENTION_SELECTOR = '[data-type="mention"]';
+
+export interface PlainTextOptions {
+  /**
+   * Rendu des mentions de fiches :
+   *  - 'label' (défaut) : « Aria Stark », sans le « @ » — pour l'affichage, les extraits, les diffs ;
+   *  - 'at'             : « @Aria Stark » — pour les champs de saisie, où « @ » permet de les retaper.
+   */
+  mentions?: 'label' | 'at';
+}
+
+const mentionText = (label: string, mode: 'label' | 'at') => {
+  const clean = label.replace(/^@+/, '').trim();
+  return mode === 'at' ? `@${clean}` : clean;
+};
+
+function stripTagsFallback(html: string, mentions: 'label' | 'at' = 'label'): string {
+  let sanitized = mentions === 'label' ? html.replace(MENTION_AT_SPAN, '') : html;
+  sanitized = sanitized.replace(UNSAFE_HTML_TAGS, ' ');
   let previous: string;
   do {
     previous = sanitized;
@@ -54,13 +76,13 @@ function stripTagsFallback(html: string): string {
     .replace(/&amp;/gi, '&');
 }
 
-export function htmlToPlainText(html: string): string {
+export function htmlToPlainText(html: string, { mentions = 'label' }: PlainTextOptions = {}): string {
   if (!html) return '';
 
   if (!looksLikeHtml(html) && !HTML_ENTITY.test(html)) return html;
 
   if (typeof DOMParser === 'undefined') {
-    return stripTagsFallback(html).replace(/\n{3,}/g, '\n\n').trim();
+    return stripTagsFallback(html, mentions).replace(/\n{3,}/g, '\n\n').trim();
   }
 
   const cleanHtml = sanitizeRichHtml(html);
@@ -78,6 +100,10 @@ export function htmlToPlainText(html: string): string {
     const tag = element.tagName.toLowerCase();
 
     if (tag === 'script' || tag === 'style') return;
+    if (element.matches(MENTION_SELECTOR)) {
+      out += mentionText(element.getAttribute('data-label') || element.textContent || '', mentions);
+      return;
+    }
     if (tag === 'br') {
       out += '\n';
       return;
