@@ -10,7 +10,6 @@ import type { SheetResponse } from '../../../types/sheet';
 const isMobileViewport = () =>
   typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches;
 
-
 const positionMobilePopup = (instance: TippyInstance) => {
   if (!isMobileViewport()) return;
 
@@ -32,6 +31,72 @@ export interface SheetMentionOptions {
 }
 
 const foreignMentionGuardKey = new PluginKey('foreignMentionGuard');
+
+const MENTION_HTML_CLASSES =
+  'inline-flex items-center gap-0.5 font-semibold text-amber-300 underline decoration-amber-600/60 decoration-dotted cursor-pointer hover:bg-amber-950/60 px-1 py-0.5 rounded transition-colors mention-item';
+
+export interface RestorableCard {
+  name: string;
+  description: string;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function injectMentionSpans(html: string, sheets: SheetResponse[]): string {
+  if (!html || sheets.length === 0) return html;
+  const sorted = [...sheets].sort((a, b) => b.name.length - a.name.length);
+  let output = html;
+
+  for (const target of sorted) {
+    if (!target.name.trim()) continue;
+    const regex = new RegExp(`@${escapeRegExp(target.name)}(?![\\w-])`, 'g');
+    output = output.replace(
+      regex,
+      `<span class="${MENTION_HTML_CLASSES}" data-type="mention" data-id="${target.id}" data-label="${escapeHtmlAttr(target.name)}"><span class="mention-at">@</span>${escapeHtmlAttr(target.name)}</span>`,
+    );
+  }
+
+  return output;
+}
+
+export function applySheetMentions(
+  content: string | null | undefined,
+  sheets: SheetResponse[],
+): RestorableCard[] {
+  if (!content) return [];
+
+  try {
+    const parsed = JSON.parse(content);
+    if (Array.isArray(parsed)) {
+      return parsed.map((entry, index) => ({
+        name: typeof entry?.name === 'string' && entry.name.trim() ? entry.name : `Duite ${index + 1}`,
+        description: injectMentionSpans(
+          typeof entry?.description === 'string' ? entry.description : '',
+          sheets,
+        ),
+      }));
+    }
+  } catch {
+    // Contenu texte ou HTML brut : repli sur une duite unique
+  }
+
+  return [
+    {
+      name: 'Contenu archivé',
+      description: injectMentionSpans(content, sheets),
+    },
+  ];
+}
 
 export const createSheetMentionExtension = (
   getSheets: () => SheetResponse[],
@@ -91,8 +156,7 @@ export const createSheetMentionExtension = (
     },
   }).configure({
     HTMLAttributes: {
-      class:
-        'inline-flex items-center gap-0.5 font-semibold text-amber-300 underline decoration-amber-600/60 decoration-dotted cursor-pointer hover:bg-amber-950/60 px-1 py-0.5 rounded transition-colors mention-item',
+      class: MENTION_HTML_CLASSES,
     },
     suggestion: {
       items: ({ query }) => {
