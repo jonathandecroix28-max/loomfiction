@@ -67,6 +67,10 @@ export {
   Quote as IconQuote,
   Minus as IconMinus,
   Menu as IconMenu,
+  Layers as IconLayers,
+  Clock as IconClock,
+  Calendar as IconCalendar,
+  ExternalLink as IconExternal,
 } from 'lucide-react';
 
 export type { LucideIcon } from 'lucide-react';
