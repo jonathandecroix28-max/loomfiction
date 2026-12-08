@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCategories } from '../../categories/hooks/useCategories';
 import { useSheets } from '../../sheets/hooks/useSheets';
 import { offlineBookService } from '../../../services/offlineBookService';
+import { offlineCategoryService } from '../../../services/offlineCategoryService';
 import { offlineIdeaService } from '../../../services/offlineIdeaService';
 import { offlineSheetService } from '../../../services/offlineSheetService';
 import { offlineSheetVersionService } from '../../../services/offlineSheetVersionService';
@@ -26,11 +27,23 @@ import {
   IconAdd,
   IconUp,
   IconDown,
+  IconDelete,
 } from '../../../components/icons';
 import { bookOfSheet } from '../sheetLinks';
 import { useToast } from '../../../components/feedback/FeedbackProvider';
 import { notifyDataChanged, useDataChanged } from '../../../hooks/useDataChanged';
-import { ExplorerFooter, ExplorerToolbar, INPUT, ROW_ACTION, SCROLL, ToolbarButton, TREE_BRANCH, TREE_COUNT, TREE_EMPTY, VersionLeaf } from '../../../components/explorer/ExplorerParts';
+import {
+  ExplorerFooter,
+  ExplorerToolbar,
+  INPUT,
+  ROW_ACTION,
+  SCROLL,
+  ToolbarButton,
+  TREE_BRANCH,
+  TREE_COUNT,
+  TREE_EMPTY,
+  VersionLeaf,
+} from '../../../components/explorer/ExplorerParts';
 import { row, rowMain, rowShell } from '../../../components/explorer/explorerRows';
 
 type ChapterEntry = { chapter: ChapterResponse; bookId: number };
@@ -68,6 +81,7 @@ export function SheetExplorer({
   const [ideaVersions, setIdeaVersions] = useState<IdeaVersionResponse[]>([]);
   const [chapterEntries, setChapterEntries] = useState<ChapterEntry[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   const [isCreatingBook, setIsCreatingBook] = useState(false);
   const [newBookTitle, setNewBookTitle] = useState('');
@@ -138,9 +152,12 @@ export function SheetExplorer({
 
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        // Une création en cours est annulée ici : on le signale pour que l'explorateur ne se ferme pas aussi.
-        if (isCreatingBook || isCreatingCategory || creatingSheetInFolderKey || creatingIdeaInFolderKey) event.preventDefault();
-        if (isCreatingBook) {
+        if (isCreatingBook || isCreatingCategory || creatingSheetInFolderKey || creatingIdeaInFolderKey || confirmDeleteKey) {
+          event.preventDefault();
+        }
+        if (confirmDeleteKey) {
+          setConfirmDeleteKey(null);
+        } else if (isCreatingBook) {
           setIsCreatingBook(false);
           setNewBookTitle('');
         } else if (isCreatingCategory) {
@@ -160,7 +177,7 @@ export function SheetExplorer({
 
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose, embedded, isCreatingBook, isCreatingCategory, creatingSheetInFolderKey, creatingIdeaInFolderKey]);
+  }, [isOpen, onClose, embedded, isCreatingBook, isCreatingCategory, creatingSheetInFolderKey, creatingIdeaInFolderKey, confirmDeleteKey]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -188,10 +205,7 @@ export function SheetExplorer({
     return map;
   }, [ideas]);
 
-  const freeIdeas = useMemo(
-    () => ideas.filter((idea) => idea.sheetId == null),
-    [ideas],
-  );
+  const freeIdeas = useMemo(() => ideas.filter((idea) => idea.sheetId == null), [ideas]);
 
   const versionsBySheetId = useMemo(() => {
     const map = new Map<number, SheetVersionResponse[]>();
@@ -361,7 +375,7 @@ export function SheetExplorer({
       const newSheet = await offlineSheetService.create({ name, categoryId });
       if (newSheet) {
         await offlineIdeaService.create({
-          name: `Caractéristique principale`,
+          name: 'Duite principale',
           description: '',
           categoryId,
           sheetId: newSheet.id,
@@ -414,6 +428,64 @@ export function SheetExplorer({
     }
   };
 
+  const handleDeleteBook = async (bookId: number, title: string) => {
+    try {
+      await offlineBookService.remove(bookId);
+      setConfirmDeleteKey(null);
+      await Promise.all([refreshSheets(), loadData()]);
+      notifyDataChanged('sheet-explorer');
+      toast.success(`Roman "${title}" supprimé`);
+    } catch (err) {
+      console.error('Erreur suppression roman :', err);
+      toast.error('Impossible de supprimer le roman.');
+    }
+  };
+
+  const handleDeleteCategory = async (categoryId: number, name: string) => {
+    try {
+      await offlineCategoryService.remove(categoryId);
+      setConfirmDeleteKey(null);
+      await Promise.all([refreshSheets(), loadData()]);
+      notifyDataChanged('sheet-explorer');
+      toast.success(`Catégorie "${name}" supprimée`);
+    } catch (err) {
+      console.error('Erreur suppression catégorie :', err);
+      toast.error('Impossible de supprimer la catégorie.');
+    }
+  };
+
+  const handleDeleteSheet = async (sheetId: number, name: string) => {
+    try {
+      const cards = cardsBySheet.get(sheetId) ?? [];
+      for (const card of cards) {
+        await offlineIdeaService.remove(card.id);
+      }
+      await offlineSheetService.remove(sheetId);
+      setConfirmDeleteKey(null);
+      await Promise.all([refreshSheets(), loadData()]);
+      notifyDataChanged('sheet-explorer');
+      toast.success(`Fiche "${name}" supprimée`);
+      if (currentSheetId === sheetId) {
+        navigate('/ideas');
+      }
+    } catch (err) {
+      console.error('Erreur suppression fiche :', err);
+      toast.error('Impossible de supprimer la fiche.');
+    }
+  };
+
+  const handleDeleteIdea = async (ideaId: number, name: string) => {
+    try {
+      await offlineIdeaService.remove(ideaId);
+      setConfirmDeleteKey(null);
+      await loadData();
+      notifyDataChanged('sheet-explorer');
+      toast.success(`Idée "${name}" supprimée`);
+    } catch (err) {
+      console.error('Erreur suppression idée :', err);
+      toast.error('Impossible de supprimer l’idée.');
+    }
+  };
 
   const asideRef = useRef<HTMLElement>(null);
 
@@ -472,6 +544,49 @@ export function SheetExplorer({
       }));
     }
   }
+
+  const renderInlineConfirm = (key: string, onConfirm: () => void, title: string) => {
+    if (confirmDeleteKey === key) {
+      return (
+        <span className="inline-flex shrink-0 items-center gap-1 pr-1 font-sans text-[10px]">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onConfirm();
+            }}
+            className="cursor-pointer rounded bg-red-700 px-1.5 py-0.5 text-white hover:bg-red-600"
+          >
+            Suppr.
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setConfirmDeleteKey(null);
+            }}
+            className="cursor-pointer rounded px-1 py-0.5 text-amber-200/70 hover:bg-neutral-800"
+          >
+            ✕
+          </button>
+        </span>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setConfirmDeleteKey(key);
+        }}
+        title={title}
+        className={ROW_ACTION}
+      >
+        <IconDelete className="size-3" />
+      </button>
+    );
+  };
 
   const renderSheetVersions = (groupSheets: SheetResponse[]) => (
     <div className={TREE_BRANCH}>
@@ -569,7 +684,7 @@ export function SheetExplorer({
                         <div className="truncate text-[11px] font-medium leading-tight">
                           Chap. {chapter.chapter_number} · {chapter.title}
                         </div>
-                        <div className="truncate text-[9px] font-sans tracking-wide opacity-60">
+                        <div className="truncate font-sans text-[9px] tracking-wide opacity-60">
                           {books.find((book) => book.id === bookId)?.title ?? `Roman #${bookId}`}
                         </div>
                       </div>
@@ -683,10 +798,7 @@ export function SheetExplorer({
               groupSheets.map((sheet, idx) => {
                 const isCurrent = sheet.id === currentSheetId;
                 return (
-                  <div
-                    key={sheet.id}
-                    className={rowShell('leaf', isCurrent)}
-                  >
+                  <div key={sheet.id} className={rowShell('leaf', isCurrent)}>
                     <button
                       type="button"
                       onClick={() => navigateToSheet(sheet.id)}
@@ -701,7 +813,10 @@ export function SheetExplorer({
                       <button
                         type="button"
                         disabled={idx === 0}
-                        onClick={(e) => { e.stopPropagation(); void handleMoveSheet(groupSheets, idx, -1); }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveSheet(groupSheets, idx, -1);
+                        }}
                         className={ROW_ACTION}
                         title="Monter"
                       >
@@ -710,12 +825,20 @@ export function SheetExplorer({
                       <button
                         type="button"
                         disabled={idx === groupSheets.length - 1}
-                        onClick={(e) => { e.stopPropagation(); void handleMoveSheet(groupSheets, idx, 1); }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveSheet(groupSheets, idx, 1);
+                        }}
                         className={ROW_ACTION}
                         title="Descendre"
                       >
                         <IconDown className="size-3" />
                       </button>
+                      {renderInlineConfirm(
+                        `sheet-${sheet.id}`,
+                        () => void handleDeleteSheet(sheet.id, sheet.name),
+                        'Supprimer la fiche',
+                      )}
                     </div>
                   </div>
                 );
@@ -752,28 +875,50 @@ export function SheetExplorer({
               <div className={TREE_EMPTY}>Aucune idée libre</div>
             ) : (
               groupIdeas.map((idea) => (
-                <button
-                  type="button"
-                  key={idea.id}
-                  onClick={navigateToIdea}
-                  className={row('leaf')}
-                >
-                  <IconIdea className="size-3.5 shrink-0 text-amber-400/70" aria-hidden="true" />
-                  <span className="truncate">{idea.name}</span>
-                </button>
+                <div key={idea.id} className={rowShell('leaf', false)}>
+                  <button type="button" onClick={navigateToIdea} className={rowMain('leaf')}>
+                    <IconIdea className="size-3.5 shrink-0 text-amber-400/70" aria-hidden="true" />
+                    <span className="truncate">{idea.name}</span>
+                  </button>
+                  <div className="hidden shrink-0 items-center group-hover/row:flex [@media(hover:none)]:flex">
+                    {renderInlineConfirm(
+                      `idea-${idea.id}`,
+                      () => void handleDeleteIdea(idea.id, idea.name),
+                      'Supprimer l’idée',
+                    )}
+                  </div>
+                </div>
               ))
             )}
           </div>
         ),
       },
-      { key: chaptersKey, label: 'Chapitres mentionnant les fiches', count: countMentionedChapters(groupSheets), icon: IconFile, content: renderMentionedChapters(groupSheets) },
-      { key: sheetVersionsKey, label: 'Versions des fiches', count: groupSheets.reduce((sum, sheet) => sum + (versionsBySheetId.get(sheet.id)?.length ?? 0), 0), icon: IconHistory, content: renderSheetVersions(groupSheets) },
-      { key: ideaVersionsKey, label: 'Versions des idées', count: groupIdeas.reduce((sum, idea) => sum + (versionsByIdeaId.get(idea.id)?.length ?? 0), 0), icon: IconHistory, content: renderIdeaVersions(groupIdeas) },
+      {
+        key: chaptersKey,
+        label: 'Chapitres mentionnant les fiches',
+        count: countMentionedChapters(groupSheets),
+        icon: IconFile,
+        content: renderMentionedChapters(groupSheets),
+      },
+      {
+        key: sheetVersionsKey,
+        label: 'Versions des fiches',
+        count: groupSheets.reduce((sum, sheet) => sum + (versionsBySheetId.get(sheet.id)?.length ?? 0), 0),
+        icon: IconHistory,
+        content: renderSheetVersions(groupSheets),
+      },
+      {
+        key: ideaVersionsKey,
+        label: 'Versions des idées',
+        count: groupIdeas.reduce((sum, idea) => sum + (versionsByIdeaId.get(idea.id)?.length ?? 0), 0),
+        icon: IconHistory,
+        content: renderIdeaVersions(groupIdeas),
+      },
     ];
 
     return (
       <div key={categoryKey} className="my-0.5 flex flex-col">
-        <div className="flex items-center justify-between group">
+        <div className="group/row flex items-center justify-between">
           <button
             type="button"
             onClick={(event) => toggleFolder(categoryKey, event)}
@@ -785,6 +930,14 @@ export function SheetExplorer({
             <span className="truncate">{category.name}</span>
             <span className={TREE_COUNT}>{groupSheets.length + groupIdeas.length}</span>
           </button>
+
+          <div className="hidden shrink-0 items-center group-hover/row:flex [@media(hover:none)]:flex">
+            {renderInlineConfirm(
+              `cat-${category.id}-${bookId ?? 'none'}`,
+              () => void handleDeleteCategory(category.id, category.name),
+              'Supprimer la catégorie',
+            )}
+          </div>
         </div>
 
         {expanded && (
@@ -797,7 +950,7 @@ export function SheetExplorer({
 
               return (
                 <div key={folder.key} className="flex flex-col">
-                  <div className="flex items-center justify-between group/sub">
+                  <div className="group/sub flex items-center justify-between">
                     <button
                       type="button"
                       onClick={(event) => toggleFolder(folder.key, event)}
@@ -876,98 +1029,103 @@ export function SheetExplorer({
 
   if (bookIds.size === 0) bookIds.add(null);
 
-  const bookGroups = Array.from(bookIds).sort((a, b) => {
-    if (a === null) return -1;
-    if (b === null) return 1;
-    return (books.find((item) => item.id === a)?.title ?? '').localeCompare(
-      books.find((item) => item.id === b)?.title ?? '',
-    );
-  }).map((bookId) => {
-    const categoryMap = bookCategories.get(bookId) ?? new Map<number, SheetResponse[]>();
-    const bookIdeas = ideasByBook.get(bookId) ?? [];
-    const categoryIds = new Set<number>(categories.map((c) => c.id));
+  const bookGroups = Array.from(bookIds)
+    .sort((a, b) => {
+      if (a === null) return -1;
+      if (b === null) return 1;
+      return (books.find((item) => item.id === a)?.title ?? '').localeCompare(
+        books.find((item) => item.id === b)?.title ?? '',
+      );
+    })
+    .map((bookId) => {
+      const categoryMap = bookCategories.get(bookId) ?? new Map<number, SheetResponse[]>();
+      const bookIdeas = ideasByBook.get(bookId) ?? [];
+      const categoryIds = new Set<number>(categories.map((c) => c.id));
 
-    const categoriesForBook = Array.from(categoryIds).sort((a, b) => {
-      const nameA = categories.find((item) => item.id === a)?.name ?? '';
-      const nameB = categories.find((item) => item.id === b)?.name ?? '';
-      return nameA.localeCompare(nameB);
-    }).map((categoryId) => {
-      const groupSheets = categoryMap.get(categoryId) ?? [];
-      const groupIdeas = bookIdeas.filter((idea) => {
-        const ideaCategoryId = (idea as IdeaExplorerMeta).categoryId ?? null;
-        return ideaCategoryId === categoryId;
-      });
-      return { categoryId, sheets: groupSheets, ideas: groupIdeas };
+      const categoriesForBook = Array.from(categoryIds)
+        .sort((a, b) => {
+          const nameA = categories.find((item) => item.id === a)?.name ?? '';
+          const nameB = categories.find((item) => item.id === b)?.name ?? '';
+          return nameA.localeCompare(nameB);
+        })
+        .map((categoryId) => {
+          const groupSheets = categoryMap.get(categoryId) ?? [];
+          const groupIdeas = bookIdeas.filter((idea) => {
+            const ideaCategoryId = (idea as IdeaExplorerMeta).categoryId ?? null;
+            return ideaCategoryId === categoryId;
+          });
+          return { categoryId, sheets: groupSheets, ideas: groupIdeas };
+        });
+
+      return { bookId, categories: categoriesForBook };
     });
-
-    return { bookId, categories: categoriesForBook };
-  });
 
   const content = (
     <>
-        {!embedded && <ExplorerNav />}
+      {!embedded && <ExplorerNav />}
 
-        <ExplorerToolbar title="Fiches et idées">
-          <ToolbarButton onClick={() => setIsCreatingBook(true)} title="Créer un roman rapidement" label="Créer un roman">
-            <IconBooks className="size-4" aria-hidden="true" />
+      <ExplorerToolbar title="Fiches et idées">
+        <ToolbarButton onClick={() => setIsCreatingBook(true)} title="Créer un roman rapidement" label="Créer un roman">
+          <IconBooks className="size-4" aria-hidden="true" />
+        </ToolbarButton>
+        <ToolbarButton onClick={() => setIsCreatingCategory(true)} title="Créer une catégorie rapidement" label="Créer une catégorie">
+          <IconAdd className="size-4" aria-hidden="true" />
+        </ToolbarButton>
+        {!embedded && (
+          <ToolbarButton onClick={onClose} title="Fermer l'explorateur (Échap)" label="Fermer l'explorateur">
+            <IconClose className="size-4" aria-hidden="true" />
           </ToolbarButton>
-          <ToolbarButton onClick={() => setIsCreatingCategory(true)} title="Créer une catégorie rapidement" label="Créer une catégorie">
-            <IconAdd className="size-4" aria-hidden="true" />
-          </ToolbarButton>
-          {!embedded && (
-            <ToolbarButton onClick={onClose} title="Fermer l'explorateur (Échap)" label="Fermer l'explorateur">
-              <IconClose className="size-4" aria-hidden="true" />
-            </ToolbarButton>
-          )}
-        </ExplorerToolbar>
-
-        {isCreatingBook && (
-          <div className="border-b border-amber-900/30 px-3 py-2">
-            <input
-              ref={bookInputRef}
-              type="text"
-              value={newBookTitle}
-              onChange={(e) => setNewBookTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateBookSubmit();
-                if (e.key === 'Escape') setIsCreatingBook(false);
-              }}
-              onBlur={() => void handleCreateBookSubmit()}
-              placeholder="Nom du nouveau roman..."
-              className={INPUT}
-            />
-          </div>
         )}
+      </ExplorerToolbar>
 
-        {isCreatingCategory && (
-          <div className="border-b border-amber-900/30 px-3 py-2">
-            <input
-              ref={categoryInputRef}
-              type="text"
-              value={newCategoryName}
-              onChange={(e) => setNewCategoryName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateCategorySubmit();
-                if (e.key === 'Escape') setIsCreatingCategory(false);
-              }}
-              onBlur={() => void handleCreateCategorySubmit()}
-              placeholder="Nom de la nouvelle catégorie..."
-              className={INPUT}
-            />
-          </div>
-        )}
+      {isCreatingBook && (
+        <div className="border-b border-amber-900/30 px-3 py-2">
+          <input
+            ref={bookInputRef}
+            type="text"
+            value={newBookTitle}
+            onChange={(e) => setNewBookTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleCreateBookSubmit();
+              if (e.key === 'Escape') setIsCreatingBook(false);
+            }}
+            onBlur={() => void handleCreateBookSubmit()}
+            placeholder="Nom du nouveau roman..."
+            className={INPUT}
+          />
+        </div>
+      )}
 
-        <div className={SCROLL}>
-          {bookGroups.map(({ bookId, categories: categoryGroups }) => {
-            const book = bookId == null ? undefined : books.find((item) => item.id === bookId);
-            const bookName = bookId == null ? 'Non rattaché à un roman' : (book?.title ?? `Roman #${bookId}`);
-            const bookKey = `book-${bookId ?? 'none'}`;
-            const expanded = !!expandedFolders[bookKey];
-            const totalSheets = categoryGroups.reduce((sum, group) => sum + group.sheets.length, 0);
-            const totalIdeas = ideasByBook.get(bookId)?.length ?? 0;
+      {isCreatingCategory && (
+        <div className="border-b border-amber-900/30 px-3 py-2">
+          <input
+            ref={categoryInputRef}
+            type="text"
+            value={newCategoryName}
+            onChange={(e) => setNewCategoryName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleCreateCategorySubmit();
+              if (e.key === 'Escape') setIsCreatingCategory(false);
+            }}
+            onBlur={() => void handleCreateCategorySubmit()}
+            placeholder="Nom de la nouvelle catégorie..."
+            className={INPUT}
+          />
+        </div>
+      )}
 
-            return (
-              <div key={bookKey} className="flex flex-col">
+      <div className={SCROLL}>
+        {bookGroups.map(({ bookId, categories: categoryGroups }) => {
+          const book = bookId == null ? undefined : books.find((item) => item.id === bookId);
+          const bookName = bookId == null ? 'Non rattaché à un roman' : (book?.title ?? `Roman #${bookId}`);
+          const bookKey = `book-${bookId ?? 'none'}`;
+          const expanded = !!expandedFolders[bookKey];
+          const totalSheets = categoryGroups.reduce((sum, group) => sum + group.sheets.length, 0);
+          const totalIdeas = ideasByBook.get(bookId)?.length ?? 0;
+
+          return (
+            <div key={bookKey} className="flex flex-col">
+              <div className="group/row flex items-center justify-between">
                 <button
                   type="button"
                   onClick={(event) => toggleFolder(bookKey, event)}
@@ -980,30 +1138,39 @@ export function SheetExplorer({
                   <span className={TREE_COUNT}>{totalSheets + totalIdeas}</span>
                 </button>
 
-                {expanded && (
-                  <div className={TREE_BRANCH}>
-                    {categoryGroups.length === 0 ? (
-                      <div className={TREE_EMPTY}>Aucune catégorie.</div>
-                    ) : (
-                      categoryGroups.map((group) => renderCategoryGroup(
-                        bookId,
-                        group.categoryId,
-                        group.sheets,
-                        group.ideas,
-                      ))
+                {bookId != null && (
+                  <div className="hidden shrink-0 items-center group-hover/row:flex [@media(hover:none)]:flex">
+                    {renderInlineConfirm(
+                      `book-${bookId}`,
+                      () => void handleDeleteBook(bookId, bookName),
+                      'Supprimer le roman',
                     )}
                   </div>
                 )}
               </div>
-            );
-          })}
-        </div>
 
-        <ExplorerFooter>{books.length} {books.length > 1 ? 'romans' : 'roman'} · {sheets.length} {sheets.length > 1 ? 'fiches' : 'fiche'}</ExplorerFooter>
+              {expanded && (
+                <div className={TREE_BRANCH}>
+                  {categoryGroups.length === 0 ? (
+                    <div className={TREE_EMPTY}>Aucune catégorie.</div>
+                  ) : (
+                    categoryGroups.map((group) =>
+                      renderCategoryGroup(bookId, group.categoryId, group.sheets, group.ideas),
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <ExplorerFooter>
+        {books.length} {books.length > 1 ? 'romans' : 'roman'} · {sheets.length} {sheets.length > 1 ? 'fiches' : 'fiche'}
+      </ExplorerFooter>
     </>
   );
 
-  // Intégré à l'explorateur commun : seulement le contenu, l'enveloppe est fournie par lui.
   if (embedded) {
     return <div className={`flex min-h-0 flex-1 flex-col font-sans ${isOpen ? '' : 'hidden'}`}>{content}</div>;
   }
@@ -1022,11 +1189,11 @@ export function SheetExplorer({
         ref={asideRef}
         aria-label="Explorateur des fiches et idées"
         aria-hidden={!isOpen}
-        className={`fixed inset-y-0 left-0 z-[70] md:z-40 flex flex-col w-[min(88vw,21rem)] shrink-0 border-r border-amber-900/40 bg-[var(--c-surface)] shadow-2xl transform transition-transform duration-300 ease-in-out ${
+        className={`fixed inset-y-0 left-0 z-[70] flex w-[min(88vw,21rem)] shrink-0 transform flex-col border-r border-amber-900/40 bg-[var(--c-surface)] shadow-2xl transition-transform duration-300 ease-in-out md:sticky md:top-[var(--nav-top,0px)] md:bottom-auto md:left-auto md:z-40 md:h-[calc(100dvh-var(--nav-top,0px))] md:w-80 md:translate-x-0 md:self-start md:shadow-xl ${
           isOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none md:hidden'
-        } md:sticky md:top-[var(--nav-top,0px)] md:bottom-auto md:left-auto md:h-[calc(100dvh-var(--nav-top,0px))] md:self-start md:w-80 md:translate-x-0 md:shadow-xl`}
+        }`}
       >
-                {content}
+        {content}
       </aside>
     </>
   );

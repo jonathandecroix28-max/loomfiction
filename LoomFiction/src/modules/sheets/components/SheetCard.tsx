@@ -9,10 +9,11 @@ interface SheetCardProps {
   filled: number;
   bookTitle?: string;
   onAttach?: () => void;
+  onSelect?: (sheet: SheetResponse) => void;
 }
 
 const RING_SIZE = 44;
-const RING_STROKE = 4;
+const RING_STROKE = 3.5;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -34,7 +35,8 @@ function ProgressRing({ filled, total, color }: { filled: number; total: number;
           r={RING_RADIUS}
           fill="none"
           strokeWidth={RING_STROKE}
-          className="stroke-amber-900/30"
+          strokeDasharray="2 3"
+          className="stroke-amber-900/40"
         />
         <circle
           cx={RING_SIZE / 2}
@@ -50,7 +52,7 @@ function ProgressRing({ filled, total, color }: { filled: number; total: number;
         />
       </svg>
       <span
-        className={`absolute inset-0 flex items-center justify-center font-sans text-[11px] font-semibold tabular-nums ${
+        className={`absolute inset-0 flex items-center justify-center font-mono text-[10px] font-semibold tabular-nums ${
           complete ? 'text-amber-100' : 'text-amber-200/80'
         }`}
       >
@@ -67,54 +69,83 @@ export function SheetCard({
   filled,
   bookTitle = 'Roman non défini',
   onAttach,
+  onSelect,
 }: SheetCardProps) {
-  return (
-    <Link
-      to={`/ideas/fiches/${sheet.id}`}
-      className="touch-target group relative block rounded-2xl border border-amber-900/25 bg-neutral-950/70 p-4 shadow-xl transition-all hover:border-amber-600/40"
-    >
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="flex items-center gap-2 font-serif text-lg font-bold text-amber-100">
-            <span
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: color }}
-              aria-hidden="true"
-            />
-            <span className="truncate">{sheet.name}</span>
-          </h3>
-          <p className="mt-1 inline-flex max-w-full items-center gap-1 font-sans text-xs text-amber-300/70">
-            <IconBooks className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{bookTitle}</span>
-          </p>
-          <p className="mt-1 font-sans text-xs text-amber-200/50">
+  const cardStyle = {
+    borderLeftColor: color,
+    backgroundImage: `linear-gradient(90deg, color-mix(in srgb, ${color} 9%, transparent) 0%, transparent 45%)`,
+  };
+
+  const cardClassName =
+    'touch-target group relative block w-full cursor-pointer overflow-hidden rounded-r-2xl rounded-l-md border border-amber-900/25 border-l-4 bg-neutral-950/75 p-4 text-left shadow-xl transition-all hover:-translate-y-0.5 hover:border-amber-600/45';
+
+  const innerContent = (
+    <div className="flex items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.18em] text-amber-200/45">
+          <span>Fil</span>
+          <span className="h-px flex-1 bg-amber-900/30" />
+          <span>
             {total === 0
-              ? 'Aucune carte'
-              : total > 1
-                ? 'cartes remplies'
-                : 'carte remplie'}
-          </p>
+              ? 'vide'
+              : `${filled}/${total} ${total > 1 ? 'duites' : 'duite'}`}
+          </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {onAttach && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onAttach();
-              }}
-              className="cursor-pointer rounded-lg border border-amber-900/30 bg-amber-950/80 px-2 py-1 text-xs font-medium text-amber-200 opacity-0 transition-opacity hover:bg-amber-900 focus:opacity-100 group-hover:opacity-100"
-              title="Aspirer des notes libres vers cette fiche"
-              aria-label="Aspirer des notes libres vers cette fiche"
-            >
-              <IconImport className="size-4" aria-hidden="true" />
-            </button>
-          )}
-          <ProgressRing filled={filled} total={total} color={color} />
-        </div>
+        <h3 className="truncate font-serif text-lg font-bold text-amber-100 transition-colors group-hover:text-amber-50">
+          {sheet.name}
+        </h3>
+
+        <p className="mt-1 inline-flex max-w-full items-center gap-1.5 font-sans text-xs text-amber-300/70">
+          <IconBooks className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{bookTitle}</span>
+        </p>
       </div>
+
+      <div className="flex shrink-0 items-center gap-2">
+        {onAttach && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onAttach();
+            }}
+            className="cursor-pointer rounded-lg border border-amber-900/35 bg-amber-950/80 px-2 py-1 text-xs font-medium text-amber-200 opacity-0 transition-opacity hover:bg-amber-900 focus:opacity-100 group-hover:opacity-100"
+            title="Aspirer des notes libres vers cette fiche"
+            aria-label="Aspirer des notes libres vers cette fiche"
+          >
+            <IconImport className="size-4" aria-hidden="true" />
+          </button>
+        )}
+        <ProgressRing filled={filled} total={total} color={color} />
+      </div>
+    </div>
+  );
+
+  if (onSelect) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => onSelect(sheet)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect(sheet);
+          }
+        }}
+        className={cardClassName}
+        style={cardStyle}
+      >
+        {innerContent}
+      </div>
+    );
+  }
+
+  return (
+    <Link to={`/ideas/fiches/${sheet.id}`} className={cardClassName} style={cardStyle}>
+      {innerContent}
     </Link>
   );
 }

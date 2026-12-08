@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { IdeaResponse } from '../types/idea';
 import type { SheetSnapshotCard, SheetVersion } from '../types/sheetVersion';
+import { newTempId } from '../db/loomfictionDb';
 
 
 interface SheetVersionsDB extends DBSchema {
@@ -13,8 +14,10 @@ interface SheetVersionsDB extends DBSchema {
 
 let dbPromise: Promise<IDBPDatabase<SheetVersionsDB>> | null = null;
 
+/** Exportée pour que la synchro locale garantisse que la base existe avec son schéma. */
 export function getSheetVersionsDb() {
   if (!dbPromise) {
+    // v2 : répare les bases créées vides (v1 sans store) par une ouverture sans schéma.
     dbPromise = openDB<SheetVersionsDB>('loomfiction-sheet-versions', 2, {
       upgrade(db, _oldVersion, _newVersion, transaction) {
         const store = db.objectStoreNames.contains('versions')
@@ -77,9 +80,11 @@ export const offlineSheetVersionService = {
       updatedAt: now,
     };
 
-    const db = await getDb();
-    const id = await db.add('versions', draft as SheetVersion);
-    return { ...draft, id: Number(id) };
+    // Id unique entre appareils (et non auto-incrémenté) : la v1 du téléphone et la v1 de
+    // l'ordinateur ne s'écrasent plus lors de la fusion par la synchro locale.
+    const version: SheetVersion = { ...draft, id: newTempId() };
+    await (await getDb()).add('versions', version);
+    return version;
   },
 
   async remove(id: number): Promise<boolean> {

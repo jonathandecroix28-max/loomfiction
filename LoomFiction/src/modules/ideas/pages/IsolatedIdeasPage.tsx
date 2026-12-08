@@ -1,306 +1,349 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-
 import { useIdeas } from '../hooks/useIdeas';
 import { useDeleteIdea } from '../hooks/useDeleteIdea';
+import { useUpdateIdea } from '../hooks/useUpdateIdea';
+import { useIdeasFilters } from '../hooks/useIdeasFilters';
 import { useCategories } from '../../categories/hooks/useCategories';
 import { useSheets } from '../../sheets/hooks/useSheets';
 import { offlineBookService } from '../../../services/offlineBookService';
-import { notifyDataChanged, useDataChanged } from '../../../hooks/useDataChanged';
-import { useExplorerOpen } from '../../../hooks/explorerOpenStore';
-
 import type { IdeaResponse, IdeaStatus } from '../../../types/idea';
 import type { BookResponse } from '../../../types/book';
-
-import { IdeasFilters } from '../components/IdeasFilters';
+import { IdeaCard, type IdeaDirectPatch } from '../components/IdeaCard';
 import { IdeaModal } from '../components/IdeaModal';
-import { IdeaCard } from '../components/IdeaCard';
-import { AttachToSheetModal } from '../../sheets/components/AttachToSheetModal';
-import { IconBack, IconMenu } from '../../../components/icons';
+import { AttachToSheetPanel } from '../../sheets/components/AttachToSheetPanel';
+import { SheetExplorer } from '../../sheets/components/SheetExplorer';
 import { useConfirm, useToast } from '../../../components/feedback/FeedbackProvider';
+import { useDataChanged, notifyDataChanged } from '../../../hooks/useDataChanged';
+import {
+  IconAdd,
+  IconBack,
+  IconFilters,
+  IconIdea,
+  IconLayers,
+  IconOpen,
+  IconSearch,
+} from '../../../components/icons';
+import { ActionButton } from '../components/ActionButton';
+import { FIELD, LOOM_WEAVE } from '../components/styles';
+import { formatTextAsHtml, plural } from '../utils/sheetText';
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
-const NO_CATEGORY = 'none';
-
+const FALLBACK_THREAD = '#d97706';
 
 export function IsolatedIdeasPage() {
   const navigate = useNavigate();
   const confirm = useConfirm();
   const toast = useToast();
-
   const { ideas, setIdeas, isLoading, error, refreshIdeas } = useIdeas(null);
   const { deleteIdea } = useDeleteIdea();
+  const { updateIdea } = useUpdateIdea();
   const { categories } = useCategories();
   const { sheets, refreshSheets } = useSheets();
 
   const [books, setBooks] = useState<BookResponse[]>([]);
+  const [isExplorerOpen, setIsExplorerOpen] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedIdea, setSelectedIdea] = useState<IdeaResponse | null>(null);
   const [ideaToAttach, setIdeaToAttach] = useState<IdeaResponse | null>(null);
 
-  const [search, setSearch] = useState('');
-  const [bookFilter, setBookFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<IdeaStatus | 'all'>('all');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [isExplorerOpen, setIsExplorerOpen] = useExplorerOpen();
+  const {
+    selectedBookId,
+    setSelectedBookId,
+    selectedCategoryId,
+    setSelectedCategoryId,
+    search,
+    setSearch,
+    statusFilter,
+    setStatusFilter,
+    cardsBySheet,
+    filteredFreeIdeas,
+  } = useIdeasFilters({ ideas, sheets, books });
 
   useEffect(() => {
     offlineBookService
       .getAll()
-      .then((data) => setBooks(data || []))
+      .then((list) => setBooks(list ?? []))
       .catch((err) => console.error('Erreur de chargement des romans :', err));
   }, []);
 
-  useDataChanged((source) => {
-    if (source === 'isolated-ideas') return;
+  useDataChanged(() => {
     void refreshIdeas();
     void refreshSheets();
+    offlineBookService
+      .getAll()
+      .then((list) => setBooks(list ?? []))
+      .catch(() => {});
   });
 
-  const cardsBySheet = useMemo(() => {
-    const map = new Map<number, IdeaResponse[]>();
-    for (const idea of ideas) {
-      if (idea.sheetId == null) continue;
-      const list = map.get(idea.sheetId);
-      if (list) list.push(idea);
-      else map.set(idea.sheetId, [idea]);
-    }
-    return map;
-  }, [ideas]);
+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c] as const)), [categories]);
 
-  const isolated = useMemo(
-    () =>
-      ideas
-        .filter((idea) => idea.sheetId == null)
-        .map((idea) => ({
-          ...idea,
-          bookTitle: books.find((book) => book.id === idea.bookId)?.title ?? 'Roman non rattaché',
-          sheetName: undefined as string | undefined,
-        })),
-    [ideas, books],
-  );
+  const activeFilters =
+    (selectedBookId !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
 
-  const query = search.trim().toLowerCase();
-  const bookQuery = bookFilter.trim().toLowerCase();
+  const openEditor = (idea: IdeaResponse | null) => {
+    setSelectedIdea(idea);
+    setIsModalOpen(true);
+  };
 
-  const filtered = useMemo(
-    () =>
-      isolated.filter((idea) => {
-        const matchesSearch =
-          !query || idea.name.toLowerCase().includes(query) || (idea.description ?? '').toLowerCase().includes(query);
-        const matchesBook = !bookQuery || idea.bookTitle.toLowerCase().includes(bookQuery);
-        const matchesStatus = statusFilter === 'all' || idea.status === statusFilter;
-        return matchesSearch && matchesBook && matchesStatus;
-      }),
-    [isolated, query, bookQuery, statusFilter],
-  );
-
-  const categoryKeyOf = (idea: IdeaResponse) =>
-    categories.some((category) => category.id === idea.categoryId) ? String(idea.categoryId) : NO_CATEGORY;
-
-  const countByCategory = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const idea of filtered) {
-      const key = categoryKeyOf(idea);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered, categories]);
-
-  const groups = useMemo(() => {
-    const entries = [
-      ...categories.map((category) => ({
-        key: String(category.id),
-        label: category.name,
-        color: category.color as string | undefined,
-      })),
-      { key: NO_CATEGORY, label: 'Sans catégorie', color: undefined },
-    ];
-    return entries
-      .filter((entry) => categoryFilter === 'all' || categoryFilter === entry.key)
-      .map((entry) => ({ ...entry, items: filtered.filter((idea) => categoryKeyOf(idea) === entry.key) }))
-      .filter((entry) => entry.items.length > 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categories, filtered, categoryFilter]);
-
-  const handleDeleteIdea = async (ideaId: number, event: React.MouseEvent) => {
-    event.stopPropagation();
+  const handleDeleteIdea = async (ideaId: number, e: MouseEvent) => {
+    e.stopPropagation();
     const ok = await confirm({
-      title: 'Supprimer cette note ?',
+      title: 'Supprimer cette note libre ?',
       message: 'Cette action est irréversible.',
       tone: 'danger',
     });
     if (!ok) return;
 
-    const success = await deleteIdea(ideaId);
-    if (success) {
-      setIdeas(ideas.filter((idea) => idea.id !== ideaId));
+    if (await deleteIdea(ideaId)) {
+      setIdeas(ideas.filter((i) => i.id !== ideaId));
+      await refreshIdeas();
       notifyDataChanged('isolated-ideas');
-      toast.success('Note supprimée');
+      toast.success('Note libre supprimée');
     } else {
-      toast.error('Impossible de supprimer la note.');
+      toast.error('Impossible de supprimer la note libre.');
     }
+  };
+
+  /** Écriture directe dans une carte : « @Fiche » devient une vraie mention à l'enregistrement. */
+  const handleDirectSave = async (ideaId: number, patch: IdeaDirectPatch) => {
+    const idea = ideas.find((i) => i.id === ideaId);
+    if (!idea) return;
+
+    const saved = await updateIdea(ideaId, {
+      name: patch.name,
+      description: formatTextAsHtml(patch.description, sheets),
+      categoryId: idea.categoryId,
+      bookId: idea.bookId ?? null,
+      status: patch.status ?? idea.status,
+      sortOrder: idea.sortOrder,
+    });
+    if (!saved) {
+      toast.error('Impossible d’enregistrer la note.');
+      throw new Error('save-failed');
+    }
+    await refreshIdeas();
+    notifyDataChanged('isolated-ideas');
   };
 
   if (isLoading) {
     return (
-      <div className="flex min-h-dvh grow items-center justify-center bg-[#1c1411]">
-        <p className="animate-pulse font-serif text-lg italic text-amber-200/60">Ouverture du grimoire...</p>
+      <div className="flex min-h-dvh items-center justify-center bg-[#1c1411]">
+        <p className="animate-pulse font-serif text-lg italic text-amber-200/60">Dévidage des brins…</p>
       </div>
     );
   }
 
   if (error) return null;
 
-  const chip = (active: boolean) =>
-    `touch-target shrink-0 cursor-pointer whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs transition ${
-      active
-        ? 'border-amber-600 bg-amber-700 text-amber-50'
-        : 'border-amber-900/40 bg-neutral-900 text-amber-200/70 hover:bg-neutral-800'
-    }`;
-
   return (
-    <div className="relative flex flex-1 grow items-start bg-[#1c1411] font-sans text-[#fcf9f2]">
-      <div className="flex min-w-0 flex-1 flex-col self-stretch overflow-x-hidden">
-      <div className="mx-auto w-full max-w-[1700px] shrink-0 px-4 pt-6 sm:px-6 sm:pt-8 md:px-12">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => navigate('/ideas')}
-            className="touch-target flex cursor-pointer items-center gap-1 text-sm text-amber-200/60 transition-colors hover:text-amber-100"
-          >
-            <IconBack className="size-4" aria-hidden="true" />
-            Carnet
-          </button>
-          {!isExplorerOpen && (
-            <button
-              type="button"
-              onClick={() => setIsExplorerOpen(true)}
-              title="Ouvrir l'explorateur"
-              aria-label="Ouvrir l'explorateur"
-              aria-expanded={isExplorerOpen}
-              className="touch-target flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-amber-900/40 bg-neutral-900 text-amber-200/70 shadow-md transition-colors hover:bg-amber-900/20 hover:text-amber-100 sm:size-9"
-            >
-              <IconMenu className="size-5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
+    <div className={`relative flex min-h-dvh bg-[#1c1411] text-[#fcf9f2] ${LOOM_WEAVE}`}>
+      <SheetExplorer isOpen={isExplorerOpen} onClose={() => setIsExplorerOpen(false)} currentSheetId={null} />
 
-        <div className="mb-5 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
-          <div>
-            <h1 className="font-serif text-2xl font-bold text-amber-100 sm:text-4xl">Notes libres</h1>
-            <p className="mt-1 text-sm text-amber-200/50">
-              {plural(isolated.length, 'note')} non rattachée{isolated.length > 1 ? 's' : ''} à une fiche
-              {filtered.length !== isolated.length && ` · ${plural(filtered.length, 'résultat')}`}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedIdea(null);
-              setIsModalOpen(true);
-            }}
-            className="touch-target w-full cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-4 py-2 text-sm font-medium text-amber-50 shadow-md transition hover:bg-amber-600 sm:w-auto"
-          >
-            + Nouvelle note
-          </button>
-        </div>
-
-        <div className="-mx-4 mb-4 flex gap-2 overflow-x-auto px-4 pb-1 scrollbar-none sm:mx-0 sm:px-0">
-          <button type="button" onClick={() => setCategoryFilter('all')} className={chip(categoryFilter === 'all')}>
-            Toutes ({filtered.length})
-          </button>
-          {categories.map((category) => (
-            <button
-              key={category.id}
-              type="button"
-              onClick={() => setCategoryFilter(String(category.id))}
-              className={`${chip(categoryFilter === String(category.id))} inline-flex items-center gap-1.5`}
-            >
-              <span className="size-2 rounded-full" style={{ backgroundColor: category.color }} />
-              {category.name} ({countByCategory.get(String(category.id)) ?? 0})
-            </button>
+      <div className="min-w-0 flex-1">
+        {/* Lisière : un fil par catégorie, comme les bords colorés d'un tissu */}
+        <div aria-hidden="true" className="flex h-1.5">
+          {(categories.length > 0 ? categories : [{ id: 0, color: FALLBACK_THREAD }]).map((cat) => (
+            <span key={cat.id} className="flex-1" style={{ backgroundColor: cat.color || FALLBACK_THREAD }} />
           ))}
-          {(countByCategory.get(NO_CATEGORY) ?? 0) > 0 && (
-            <button type="button" onClick={() => setCategoryFilter(NO_CATEGORY)} className={chip(categoryFilter === NO_CATEGORY)}>
-              Sans catégorie ({countByCategory.get(NO_CATEGORY)})
-            </button>
-          )}
         </div>
 
-        <IdeasFilters
-          search={search}
-          onSearchChange={setSearch}
-          bookFilter={bookFilter}
-          onBookFilterChange={setBookFilter}
-          statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
-          books={books}
-        />
-      </div>
+        <div className="mx-auto max-w-6xl px-3 pb-[max(2rem,env(safe-area-inset-bottom))] pt-5 sm:px-6 sm:pt-8">
+          <header className="mb-5 flex flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-amber-900/30 pb-4">
+            <div className="min-w-0">
+              <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-amber-300/60">
+                Métier à tisser · Réserve de brins
+              </p>
+              <h1 className="flex items-center gap-2.5 font-display text-2xl font-bold text-amber-100 sm:text-3xl">
+                <IconLayers className="size-6 shrink-0 text-amber-500 sm:size-7" aria-hidden="true" />
+                Notes libres
+              </h1>
+              <p className="mt-0.5 font-sans text-xs text-amber-200/55">
+                {plural(filteredFreeIdeas.length, 'brin prêt', 'brins prêts')} à être tissé{filteredFreeIdeas.length > 1 ? 's' : ''} dans une fiche
+              </p>
+            </div>
 
-      <div className="mx-auto w-full max-w-[1700px] flex-1 space-y-6 px-4 py-4 pb-[calc(8rem+env(safe-area-inset-bottom))] sm:space-y-8 sm:px-6 sm:pb-20 md:px-12">
-        {groups.length === 0 ? (
-          <div className="mx-auto my-6 max-w-2xl rounded-3xl border border-amber-900/20 bg-neutral-950/40 px-6 py-12 text-center">
-            <p className="mb-1 font-serif text-amber-200/60">
-              {isolated.length === 0 ? 'Aucune note libre pour le moment.' : 'Aucune note ne correspond à ces filtres.'}
-            </p>
-          </div>
-        ) : (
-          groups.map((group) => (
-            <section key={group.key}>
-              <h2 className="mb-3 flex items-center gap-2 font-serif text-sm font-bold text-amber-200">
-                <span className="size-2.5 rounded-full" style={{ backgroundColor: group.color ?? '#78716c' }} />
-                {group.label}
-                <span className="text-xs font-normal text-amber-200/40">({group.items.length})</span>
-              </h2>
-              <div className="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
-                {group.items.map((idea) => (
-                  <IdeaCard
-                    key={idea.id}
-                    idea={idea}
-                    onEdit={(ideaToEdit) => {
-                      setSelectedIdea(ideaToEdit);
-                      setIsModalOpen(true);
-                    }}
-                    onDelete={(id, event) => handleDeleteIdea(id, event)}
-                    onVersions={(ideaToOpen) => navigate(`/ideas/${ideaToOpen.id}/versions`)}
-                    onAttach={() => setIdeaToAttach(idea)}
-                  />
-                ))}
+            <div className="flex items-center gap-1.5 font-sans">
+              <ActionButton icon={IconBack} label="Toile des fiches" onClick={() => navigate('/ideas')} />
+              <ActionButton
+                icon={IconOpen}
+                label="Explorateur"
+                tone={isExplorerOpen ? 'active' : 'secondary'}
+                aria-pressed={isExplorerOpen}
+                onClick={() => setIsExplorerOpen((v) => !v)}
+              />
+              <ActionButton icon={IconAdd} label="Nouvelle note" tone="primary" onClick={() => openEditor(null)} />
+            </div>
+          </header>
+
+          {/* Peigne : recherche, filtres et fils */}
+          <section
+            aria-label="Filtres"
+            className="mb-5 space-y-3 rounded-2xl border border-amber-900/30 bg-neutral-950/70 p-3 font-sans backdrop-blur-xs sm:p-4"
+          >
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <IconSearch
+                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-amber-200/40"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Rechercher un brin…"
+                  aria-label="Rechercher une note"
+                  className={`${FIELD} pl-9 font-sans`}
+                />
               </div>
-            </section>
-          ))
-        )}
+              <ActionButton
+                icon={IconFilters}
+                label="Filtres"
+                tone={showFilters || activeFilters > 0 ? 'accent' : 'secondary'}
+                aria-expanded={showFilters}
+                className="lg:hidden"
+                suffix={activeFilters > 0 ? <span className="tabular-nums">({activeFilters})</span> : null}
+                onClick={() => setShowFilters((v) => !v)}
+              />
+            </div>
+
+            <div className={`gap-2 sm:grid-cols-2 lg:grid-cols-2 ${showFilters ? 'grid' : 'hidden lg:grid'}`}>
+              <select
+                value={selectedBookId === 'all' ? 'all' : selectedBookId === null ? 'none' : String(selectedBookId)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSelectedBookId(v === 'all' ? 'all' : v === 'none' ? null : Number(v));
+                }}
+                aria-label="Filtrer par roman"
+                className={`${FIELD} cursor-pointer font-sans`}
+              >
+                <option value="all">Tous les romans</option>
+                <option value="none">Sans roman</option>
+                {books.map((book) => (
+                  <option key={book.id} value={String(book.id)}>
+                    {book.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as IdeaStatus | 'all')}
+                aria-label="Filtrer par avancement"
+                className={`${FIELD} cursor-pointer font-sans`}
+              >
+                <option value="all">Tous les avancements</option>
+                <option value="draft">Brins bruts</option>
+                <option value="in-progress">En cours de tissage</option>
+                <option value="integrated">Tissées</option>
+              </select>
+            </div>
+
+            {categories.length > 0 && (
+              <div
+                className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
+                role="group"
+                aria-label="Filtrer par fil"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategoryId('all')}
+                  aria-pressed={selectedCategoryId === 'all'}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-full border px-3 text-xs transition ${
+                    selectedCategoryId === 'all'
+                      ? 'border-amber-500 bg-amber-900/50 text-amber-50'
+                      : 'border-amber-900/35 bg-neutral-900/70 text-amber-200/70 hover:bg-neutral-800'
+                  }`}
+                >
+                  Tous les fils
+                </button>
+                {categories.map((cat) => {
+                  const active = selectedCategoryId === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSelectedCategoryId(active ? 'all' : cat.id)}
+                      aria-pressed={active}
+                      className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs transition ${
+                        active
+                          ? 'border-amber-500 bg-amber-900/50 text-amber-50'
+                          : 'border-amber-900/35 bg-neutral-900/70 text-amber-200/70 hover:bg-neutral-800'
+                      }`}
+                    >
+                      <span className="size-2.5 rounded-full" style={{ backgroundColor: cat.color || FALLBACK_THREAD }} aria-hidden="true" />
+                      {cat.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {ideaToAttach && (
+            <div className="mb-5">
+              <AttachToSheetPanel
+                idea={ideaToAttach}
+                sheets={sheets}
+                categories={categories}
+                books={books}
+                cardsBySheet={cardsBySheet}
+                onClose={() => setIdeaToAttach(null)}
+                onAttached={async () => {
+                  await Promise.all([refreshIdeas(), refreshSheets()]);
+                  notifyDataChanged('isolated-ideas');
+                }}
+              />
+            </div>
+          )}
+
+          {filteredFreeIdeas.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-amber-900/35 bg-neutral-950/60 p-8 text-center sm:p-12">
+              <IconIdea className="mx-auto mb-3 size-8 text-amber-500/60" aria-hidden="true" />
+              <p className="mb-4 font-serif text-amber-200/65">
+                Aucun brin ne correspond à vos filtres. Le métier attend votre prochaine idée.
+              </p>
+              <ActionButton icon={IconAdd} label="Nouvelle note" tone="primary" labels="always" onClick={() => openEditor(null)} />
+            </div>
+          ) : (
+            // Colonnes « tissu » : chaque carte garde sa hauteur, sans trous entre les rangées.
+            <div className="columns-1 gap-4 sm:columns-2 xl:columns-3">
+              {filteredFreeIdeas.map((idea) => {
+                const category = idea.categoryId != null ? categoryById.get(idea.categoryId) : undefined;
+                return (
+                  <div key={idea.id} className="mb-4 break-inside-avoid">
+                    <IdeaCard
+                      idea={idea}
+                      sheets={sheets}
+                      color={category?.color || FALLBACK_THREAD}
+                      categoryName={category?.name}
+                      onEdit={openEditor}
+                      onDelete={(id, e) => void handleDeleteIdea(id, e)}
+                      onVersions={(item) => navigate(`/ideas/${item.id}/versions`)}
+                      onAttach={setIdeaToAttach}
+                      onDirectSave={handleDirectSave}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       <IdeaModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        bookId={null}
+        bookId={selectedBookId !== 'all' ? selectedBookId : null}
         ideaToEdit={selectedIdea}
-        defaultCategoryId={categoryFilter !== 'all' && categoryFilter !== NO_CATEGORY ? Number(categoryFilter) : null}
+        defaultCategoryId={selectedCategoryId !== 'all' ? selectedCategoryId : null}
+        sheets={sheets}
         onSuccess={async () => {
           await refreshIdeas();
           notifyDataChanged('isolated-ideas');
         }}
       />
-
-      <AttachToSheetModal
-        idea={ideaToAttach}
-        sheets={sheets}
-        categories={categories}
-        books={books}
-        cardsBySheet={cardsBySheet}
-        onClose={() => setIdeaToAttach(null)}
-        onAttached={async () => {
-          await refreshIdeas();
-          await refreshSheets();
-          notifyDataChanged('isolated-ideas');
-        }}
-      />
-      </div>
     </div>
   );
 }

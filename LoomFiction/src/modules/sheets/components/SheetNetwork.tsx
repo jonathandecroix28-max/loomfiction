@@ -9,13 +9,21 @@ import { offlineBookService } from '../../../services/offlineBookService';
 import { fileToAvatar, useSheetImages } from '../hooks/useSheetImages';
 import { buildSheetGraph, normalizeName } from '../sheetGraph';
 
+export type NetworkPlaceholderTarget =
+  | { kind: 'category' }
+  | { kind: 'sheet'; categoryId: number | null };
+
 interface SheetNetworkProps {
   currentSheetId: number | null;
   bookId?: number | null;
   books?: { id: number; title: string }[];
   onOpenSheet: (sheetId: number) => void;
+  onArcClick?: (categoryKey: string) => void;
+  onPlaceholderClick?: (target: NetworkPlaceholderTarget) => void;
   isImmersive?: boolean;
   onToggleImmersive?: () => void;
+  /** Masque le menu « roman » interne quand la page parente gère déjà le choix du roman. */
+  hideBookPicker?: boolean;
 }
 
 type Pos = { x: number; y: number; r: number; lane: string };
@@ -53,7 +61,6 @@ function arcPath(radius: number, start: number, end: number) {
   return `M${fmt(a.x)},${fmt(a.y)} A${fmt(radius)},${fmt(radius)} 0 ${large} 1 ${fmt(b.x)},${fmt(b.y)}`;
 }
 
-
 function ringPath(a: Pos, b: Pos, ring: number) {
   const inset = (p: Pos) => {
     const scale = Math.max(0.2, (ring - p.r - 4) / ring);
@@ -68,7 +75,6 @@ function ringPath(a: Pos, b: Pos, ring: number) {
   return `M${fmt(p.x)},${fmt(p.y)} Q${fmt(cx)},${fmt(cy)} ${fmt(q.x)},${fmt(q.y)}`;
 }
 
-/** Lien en éventail entre la fiche centrale et une fiche du cercle, légèrement courbé. */
 function fanPath(from: { x: number; y: number; r: number }, to: { x: number; y: number; r: number }, sign: 1 | -1) {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -157,7 +163,17 @@ const LOOM_BACKGROUND = [
   'var(--c-page)',
 ].join(', ');
 
-export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpenSheet, isImmersive = false, onToggleImmersive }: SheetNetworkProps) {
+export function SheetNetwork({
+  currentSheetId,
+  bookId: bookIdProp,
+  books,
+  onOpenSheet,
+  onArcClick,
+  onPlaceholderClick,
+  isImmersive = false,
+  onToggleImmersive,
+  hideBookPicker = false,
+}: SheetNetworkProps) {
   const { sheets, refreshSheets } = useSheets();
   const { ideas, isLoading, refreshIdeas } = useIdeas(null);
   const { categories } = useCategories();
@@ -165,7 +181,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
   const { images, setImage } = useSheetImages();
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [imageError, setImageError] = useState<{ id: number; message: string } | null>(null);
-
+  const [hoveredPlaceholder, setHoveredPlaceholder] = useState<string | null>(null);
 
   const [loadedBooks, setLoadedBooks] = useState<{ id: number; title: string }[]>([]);
   const loadBooks = useCallback(() => {
@@ -226,10 +242,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [showFilters, touring, isolateRaw, isImmersive, onToggleImmersive]);
-
-  /* ───────────── Données du graphe ───────────── */
-
-  /* ───────────── Roman actif ───────────── */
 
   const bookOptions = useMemo(() => {
     const ids = new Set<number | null>(ideas.map((idea) => idea.bookId ?? null));
@@ -388,9 +400,9 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
   );
 
   const hubThreshold = useMemo(() => {
-    const values = visibleSheets.map((sheet) => adjacency.out.get(sheet.id)?.length ?? 0).map(
-      (outDeg, index) => outDeg + (adjacency.incoming.get(visibleSheets[index].id)?.length ?? 0),
-    );
+    const values = visibleSheets
+      .map((sheet) => adjacency.out.get(sheet.id)?.length ?? 0)
+      .map((outDeg, index) => outDeg + (adjacency.incoming.get(visibleSheets[index].id)?.length ?? 0));
     if (values.length === 0) return 2;
     values.sort((a, b) => a - b);
     return Math.max(2, values[Math.floor(values.length * 0.75)]);
@@ -407,8 +419,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     if (present.has(NO_CATEGORY)) list.push({ key: NO_CATEGORY, name: 'Sans catégorie', color: FALLBACK_COLOR });
     return list;
   }, [visibleSheets, categories, categoryKeyOf]);
-
-  /* ───────────── Disposition : un grand cercle, un arc par catégorie ───────────── */
 
   const layout = useMemo<Layout>(() => {
     const buckets = lanes
@@ -446,8 +456,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     }
     return { radius, positions, arcs };
   }, [lanes, visibleSheets, degree, categoryKeyOf]);
-
-  /* ───────────── Caméra ───────────── */
 
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -500,7 +508,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     [reducedMotion, applyView],
   );
 
-  /** Cadre tout le cercle (arcs et titres de catégories compris) dans la zone visible. */
   const fitView = useCallback(
     (animate = false) => {
       const el = containerRef.current;
@@ -570,8 +577,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     void fitView(true);
   };
 
-  /* ───────────── Visite guidée ───────────── */
-
   useEffect(() => {
     if (!touring) return;
     const order = [...visibleSheets].sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0)).slice(0, 12);
@@ -587,8 +592,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     timer = window.setTimeout(go, 0);
     return () => window.clearTimeout(timer);
   }, [touring, visibleSheets, degree]);
-
-  /* ───────────── Gestes : déplacement, pincement, clic ───────────── */
 
   const dragRef = useRef<Drag | null>(null);
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
@@ -694,14 +697,11 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     if (drag.id === null) {
       setSelectedId(null);
     } else if (drag.id === selectedId && visibleIds.has(drag.id)) {
-      // Un second clic sur la fiche déjà placée au centre l'ouvre.
       onOpenSheet(drag.id);
     } else {
       setSelectedId(drag.id);
     }
   };
-
-  /* ───────────── Recherche / mise en avant ───────────── */
 
   const normalizedQuery = normalizeName(query);
   const matches = useMemo(() => {
@@ -711,7 +711,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     );
   }, [normalizedQuery, visibleSheets]);
 
-  /** La fiche sélectionnée vient se placer au centre du cercle. */
   const centerId = selectedId != null && visibleIds.has(selectedId) ? selectedId : null;
   const focusId = hoverId ?? centerId;
 
@@ -749,7 +748,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
     : undefined;
 
   const emptyMessage = isLoading
-    ? 'Chargement du réseau…'
+    ? 'Chargement du métier à tisser…'
     : scopedSheets.length === 0
       ? 'Aucune fiche dans ce roman pour le moment.'
       : visibleSheets.length === 0
@@ -793,6 +792,10 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
   const fanLinks = centerId === null ? [] : visibleLinks.filter((link) => link.source === centerId || link.target === centerId);
   const restLinks = centerId === null ? visibleLinks : visibleLinks.filter((link) => link.source !== centerId && link.target !== centerId);
 
+  const categorySlotPos = hasNodes ? polar(arcRadius + 14, -Math.PI / 2) : { x: 0, y: -44 };
+  const firstCategoryId = categories[0]?.id ?? null;
+  const emptySheetSlotPos = { x: 0, y: 44 };
+
   return (
     <div
       ref={containerRef}
@@ -821,7 +824,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
         </defs>
 
         <g ref={worldRef}>
-          {/* Anneaux discrets autour de la fiche centrale */}
           {centerId !== null && (
             <g pointerEvents="none" fill="none" stroke="var(--c-text-2)" strokeOpacity={0.12} vectorEffect="non-scaling-stroke">
               <circle r={ring * 0.55} strokeDasharray="2 6" />
@@ -829,7 +831,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
             </g>
           )}
 
-          {/* Arcs de catégories, avec leur titre à l'extérieur du cercle */}
+          {/* Arcs de catégories interactifs + slots placeholder "+ Fiche" */}
           {layout.arcs.map((arc) => {
             const lit = focusId === null || activeLanes.has(arc.key);
             const cos = Math.cos(arc.mid);
@@ -839,30 +841,235 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
             const labelPos = polar(arcRadius + 18, arc.mid);
             const startDot = polar(arcRadius, arc.start);
             const endDot = polar(arcRadius, arc.end);
+            const d = arcPath(arcRadius, arc.start, arc.end);
+
+            const slotAngle = arc.end + 0.08;
+            const slotPos = polar(ring, slotAngle);
+            const slotKey = `sheet-${arc.key}`;
+            const isSlotHovered = hoveredPlaceholder === slotKey;
+            const numericCatId = arc.key === NO_CATEGORY ? firstCategoryId : Number(arc.key);
+
             return (
-              <g key={arc.key} pointerEvents="none" style={{ opacity: lit ? 1 : 0.25, transition: 'opacity .3s ease' }}>
-                <path d={arcPath(arcRadius, arc.start, arc.end)} fill="none" stroke={arc.color} strokeOpacity={0.55} strokeWidth={1.5} strokeLinecap="round" />
-                <circle cx={startDot.x} cy={startDot.y} r={2.6} fill={arc.color} />
-                <circle cx={endDot.x} cy={endDot.y} r={2.6} fill={arc.color} />
-                <text
-                  x={labelPos.x}
-                  y={labelPos.y + (sin > 0.5 ? 12 : sin < -0.5 ? -4 : 4)}
-                  textAnchor={anchor}
-                  fontSize={14}
-                  fontWeight={600}
-                  className="fill-amber-100"
-                  style={{ stroke: PAGE, strokeWidth: 4, paintOrder: 'stroke', strokeLinejoin: 'round' }}
+              <g
+                key={arc.key}
+                style={{ opacity: lit ? 1 : 0.25, transition: 'opacity .3s ease' }}
+              >
+                <g
+                  pointerEvents={onArcClick ? 'auto' : 'none'}
+                  className={onArcClick ? 'cursor-pointer' : undefined}
+                  role={onArcClick ? 'button' : undefined}
+                  tabIndex={onArcClick ? 0 : undefined}
+                  aria-label={onArcClick ? `Fil ${arc.name} (${arc.count})` : undefined}
+                  onPointerDown={onArcClick ? (event) => event.stopPropagation() : undefined}
+                  onClick={
+                    onArcClick
+                      ? (event) => {
+                          event.stopPropagation();
+                          onArcClick(arc.key);
+                        }
+                      : undefined
+                  }
+                  onKeyDown={
+                    onArcClick
+                      ? (event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onArcClick(arc.key);
+                          }
+                        }
+                      : undefined
+                  }
                 >
-                  {label}
-                  <tspan fontSize={10.5} fontWeight={400} className="fill-amber-200/60" dx={6} style={{ fontFamily: MONO }}>
-                    {arc.count}
-                  </tspan>
-                </text>
+                  {onArcClick && (
+                    <path d={d} fill="none" stroke="transparent" strokeWidth={18} strokeLinecap="round" />
+                  )}
+                  <path d={d} fill="none" stroke={arc.color} strokeOpacity={0.65} strokeWidth={2} strokeLinecap="round" />
+                  <circle cx={startDot.x} cy={startDot.y} r={2.8} fill={arc.color} />
+                  <circle cx={endDot.x} cy={endDot.y} r={2.8} fill={arc.color} />
+                  <text
+                    x={labelPos.x}
+                    y={labelPos.y + (sin > 0.5 ? 12 : sin < -0.5 ? -4 : 4)}
+                    textAnchor={anchor}
+                    fontSize={14}
+                    fontWeight={600}
+                    className="fill-amber-100"
+                    style={{ stroke: PAGE, strokeWidth: 4, paintOrder: 'stroke', strokeLinejoin: 'round' }}
+                  >
+                    {label}
+                    <tspan fontSize={10.5} fontWeight={400} className="fill-amber-200/60" dx={6} style={{ fontFamily: MONO }}>
+                      {arc.count}
+                    </tspan>
+                  </text>
+                </g>
+
+                {onPlaceholderClick && (
+                  <g
+                    transform={`translate(${slotPos.x.toFixed(1)} ${slotPos.y.toFixed(1)})`}
+                    className="cursor-pointer"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Ajouter une fiche dans ${arc.name}`}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onPointerEnter={() => setHoveredPlaceholder(slotKey)}
+                    onPointerLeave={() => setHoveredPlaceholder(null)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onPlaceholderClick({ kind: 'sheet', categoryId: numericCatId });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onPlaceholderClick({ kind: 'sheet', categoryId: numericCatId });
+                      }
+                    }}
+                  >
+                    <circle
+                      r={isSlotHovered ? 14 : 12}
+                      fill={isSlotHovered ? 'rgba(217, 119, 6, 0.22)' : 'rgba(23, 23, 23, 0.7)'}
+                      stroke={arc.color}
+                      strokeOpacity={isSlotHovered ? 0.95 : 0.55}
+                      strokeWidth={1.6}
+                      strokeDasharray="3.5 3"
+                    />
+                    <text
+                      y={4}
+                      textAnchor="middle"
+                      fontSize={13}
+                      fontWeight={700}
+                      className="fill-amber-200"
+                      pointerEvents="none"
+                    >
+                      +
+                    </text>
+                    <text
+                      y={24}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fontWeight={600}
+                      className={isSlotHovered ? 'fill-amber-200' : 'fill-amber-200/55'}
+                      pointerEvents="none"
+                      style={{ stroke: PAGE, strokeWidth: 3, paintOrder: 'stroke', strokeLinejoin: 'round' }}
+                    >
+                      + Fiche
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
 
-          {/* Liens entre fiches du cercle : des courbes qui plongent vers le centre */}
+          {/* Placeholder "+ Catégorie" */}
+          {onPlaceholderClick && !isLoading && (
+            <g
+              transform={`translate(${categorySlotPos.x.toFixed(1)} ${categorySlotPos.y.toFixed(1)})`}
+              className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label="Ajouter une catégorie"
+              onPointerDown={(event) => event.stopPropagation()}
+              onPointerEnter={() => setHoveredPlaceholder('category')}
+              onPointerLeave={() => setHoveredPlaceholder(null)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onPlaceholderClick({ kind: 'category' });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onPlaceholderClick({ kind: 'category' });
+                }
+              }}
+            >
+              <circle
+                r={hoveredPlaceholder === 'category' ? 16 : 14}
+                fill={hoveredPlaceholder === 'category' ? 'rgba(217, 119, 6, 0.22)' : 'rgba(23, 23, 23, 0.75)'}
+                stroke="#d97706"
+                strokeOpacity={hoveredPlaceholder === 'category' ? 0.95 : 0.6}
+                strokeWidth={1.6}
+                strokeDasharray="4 3"
+              />
+              <text
+                y={4.5}
+                textAnchor="middle"
+                fontSize={14}
+                fontWeight={700}
+                className="fill-amber-200"
+                pointerEvents="none"
+              >
+                +
+              </text>
+              <text
+                y={-20}
+                textAnchor="middle"
+                fontSize={11}
+                fontWeight={600}
+                className={hoveredPlaceholder === 'category' ? 'fill-amber-200' : 'fill-amber-200/65'}
+                pointerEvents="none"
+                style={{ stroke: PAGE, strokeWidth: 3.5, paintOrder: 'stroke', strokeLinejoin: 'round' }}
+              >
+                + Catégorie
+              </text>
+            </g>
+          )}
+
+          {/* Placeholder "+ Fiche" quand la toile n'a pas encore de nœuds visibles */}
+          {onPlaceholderClick && !isLoading && !hasNodes && (
+            <g
+              transform={`translate(${emptySheetSlotPos.x} ${emptySheetSlotPos.y})`}
+              className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label="Ajouter une fiche"
+              onPointerDown={(event) => event.stopPropagation()}
+              onPointerEnter={() => setHoveredPlaceholder('empty-sheet')}
+              onPointerLeave={() => setHoveredPlaceholder(null)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onPlaceholderClick({ kind: 'sheet', categoryId: firstCategoryId });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onPlaceholderClick({ kind: 'sheet', categoryId: firstCategoryId });
+                }
+              }}
+            >
+              <circle
+                r={hoveredPlaceholder === 'empty-sheet' ? 16 : 14}
+                fill={hoveredPlaceholder === 'empty-sheet' ? 'rgba(217, 119, 6, 0.22)' : 'rgba(23, 23, 23, 0.75)'}
+                stroke="#f59e0b"
+                strokeOpacity={hoveredPlaceholder === 'empty-sheet' ? 0.95 : 0.6}
+                strokeWidth={1.6}
+                strokeDasharray="4 3"
+              />
+              <text
+                y={4.5}
+                textAnchor="middle"
+                fontSize={14}
+                fontWeight={700}
+                className="fill-amber-200"
+                pointerEvents="none"
+              >
+                +
+              </text>
+              <text
+                y={26}
+                textAnchor="middle"
+                fontSize={11}
+                fontWeight={600}
+                className={hoveredPlaceholder === 'empty-sheet' ? 'fill-amber-200' : 'fill-amber-200/65'}
+                pointerEvents="none"
+                style={{ stroke: PAGE, strokeWidth: 3.5, paintOrder: 'stroke', strokeLinejoin: 'round' }}
+              >
+                + Fiche
+              </text>
+            </g>
+          )}
+
           {restLinks.map((link) => {
             const a = layout.positions.get(link.source);
             const b = layout.positions.get(link.target);
@@ -896,7 +1103,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
             );
           })}
 
-          {/* Liens de la fiche centrale : un éventail vers ses voisines */}
           {centerId !== null &&
             fanLinks.map((link) => {
               const outgoing = link.source === centerId;
@@ -923,7 +1129,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
               );
             })}
 
-          {/* Fiches */}
           {visibleSheets.map((sheet, index) => {
             const rim = layout.positions.get(sheet.id);
             if (!rim) return null;
@@ -943,7 +1148,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
             const scale = isCenter ? CENTER_R / rim.r : isHover ? 1.18 : 1;
             const image = images[String(sheet.id)] ?? (sheet as { imageUrl?: string }).imageUrl;
 
-            // Le nom se place vers l'extérieur du cercle pour ne pas recouvrir les fiches voisines.
             const ux = ring > 0 ? rim.x / ring : 0;
             const uy = ring > 0 ? rim.y / ring : 1;
             const labelX = isCenter ? 0 : ux * (rim.r + 8);
@@ -1033,7 +1237,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
         </g>
       </svg>
 
-      {/* Vignette légère, teintée par le thème (--c-shadow) */}
       <div
         className="pointer-events-none absolute inset-0"
         aria-hidden="true"
@@ -1041,7 +1244,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
       />
 
       {emptyMessage && (
-        <p className="pointer-events-none absolute inset-0 flex items-center justify-center font-serif text-amber-200/60">
+        <p className="pointer-events-none absolute inset-x-0 top-12 text-center font-serif text-amber-200/60">
           {emptyMessage}
         </p>
       )}
@@ -1056,13 +1259,12 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
 
       {!emptyMessage && !isolate && (
         <p className="sn-hint pointer-events-none absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] mx-auto hidden w-fit rounded-full border border-amber-900/30 bg-neutral-950/80 px-4 py-1.5 text-[11px] text-amber-200/70 sm:block">
-          Cliquer une fiche pour la placer au centre · La cliquer à nouveau pour l’ouvrir · Molette pour zoomer
+          Cliquer une fiche pour la placer au centre · Re-cliquer pour l’ouvrir dans les fiches · Molette pour zoomer
         </p>
       )}
 
-      {/* Recherche, voisinage et filtres */}
       <div className="absolute left-3 right-16 top-[max(0.75rem,env(safe-area-inset-top))] flex max-w-2xl flex-col gap-2">
-        {bookOptions.length > 1 && (
+        {bookOptions.length > 1 && !hideBookPicker && (
           <select
             value={activeBook === null ? 'none' : String(activeBook)}
             onChange={(event) => changeBook(event.target.value === 'none' ? null : Number(event.target.value))}
@@ -1121,9 +1323,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
           </div>
         )}
 
-        <div
-          className="hidden items-center gap-2 sm:flex sm:flex-nowrap sm:overflow-x-auto sm:pb-1 sm:scrollbar-none"
-        >
+        <div className="hidden items-center gap-2 sm:flex sm:flex-nowrap sm:overflow-x-auto sm:pb-1 sm:scrollbar-none">
           <button type="button" onClick={() => setHideIsolated((value) => !value)} className={chip(effectiveHideIsolated)} aria-pressed={effectiveHideIsolated}>
             Masquer les fiches isolées
           </button>
@@ -1159,7 +1359,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
         </div>
       </div>
 
-      {/* Filtres (mobile) : panneau qui monte du bas de l'écran */}
       {showFilters && (
         <div className="absolute inset-0 z-30 sm:hidden" role="dialog" aria-modal="true" aria-label="Filtres du réseau">
           <button
@@ -1185,7 +1384,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
             </div>
 
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pb-4">
-              {bookOptions.length > 1 && (
+              {bookOptions.length > 1 && !hideBookPicker && (
                 <section>
                   <h3 className="mb-2 text-[11px] uppercase tracking-[0.15em] text-amber-200/50">Roman</h3>
                   <select
@@ -1246,7 +1445,7 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
                 </div>
               </section>
 
-              {(presentCategoryKeys.size > 0) && (
+              {presentCategoryKeys.size > 0 && (
                 <section>
                   <h3 className="mb-2 text-[11px] uppercase tracking-[0.15em] text-amber-200/50">Catégories</h3>
                   <div className="flex flex-wrap gap-2">
@@ -1296,7 +1495,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
         </div>
       )}
 
-      {/* Contrôles de vue */}
       <div className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] flex flex-col gap-2">
         {onToggleImmersive && (
           <button
@@ -1331,7 +1529,6 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
         {visibleSheets.length} fiche{visibleSheets.length > 1 ? 's' : ''} · {visibleLinks.length} lien{visibleLinks.length > 1 ? 's' : ''}
       </p>
 
-      {/* Détail de la fiche sélectionnée */}
       {selectedSheet && selectedVisible && (
         <div
           key={selectedSheet.id}
@@ -1440,10 +1637,9 @@ export function SheetNetwork({ currentSheetId, bookId: bookIdProp, books, onOpen
               <button
                 type="button"
                 onClick={() => onOpenSheet(selectedSheet.id)}
-                disabled={selectedSheet.id === currentSheetId}
-                className="touch-target w-full cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-4 py-2 text-sm font-medium text-amber-50 shadow-md transition hover:bg-amber-600 disabled:cursor-default disabled:opacity-50"
+                className="touch-target w-full cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-4 py-2 text-sm font-medium text-amber-50 shadow-md transition hover:bg-amber-600"
               >
-                {selectedSheet.id === currentSheetId ? 'Fiche actuelle' : 'Ouvrir la fiche'}
+                Ouvrir dans les fiches
               </button>
             </div>
           </div>

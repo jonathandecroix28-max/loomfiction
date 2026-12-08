@@ -2,6 +2,7 @@ import { openDB } from 'idb';
 import type { LocalDatabaseSnapshot } from './localSync';
 import { getDb } from '../db/loomfictionDb';
 import { getSheetVersionsDb } from '../services/offlineSheetVersionService';
+import { getArcsDb } from '../services/offlineArcService';
 
 export const LOCAL_STORE_NAMES = [
   'books', 'chapters', 'chapterVersions', 'ideas', 'ideaVersions',
@@ -16,11 +17,12 @@ interface TimestampedRecord {
 }
 
 const MAIN_DB = 'LoomFiction';
-const EXTRA_DATABASES = ['loomfiction-sheet-versions'];
+const EXTRA_DATABASES = ['loomfiction-sheet-versions', 'loomfiction-arcs'];
 
 async function ensureDatabases(): Promise<void> {
   await getDb();
   await getSheetVersionsDb();
+  await getArcsDb();
 }
 
 function recordKey(record: Record<string, unknown>, fallbackIndex: number): string {
@@ -30,7 +32,7 @@ function recordKey(record: Record<string, unknown>, fallbackIndex: number): stri
 }
 
 function recordTime(record: Record<string, unknown>): number {
-  const candidate = record.updatedAt ?? record.createdAt;
+  const candidate = record.updatedAt ?? record.updated_at ?? record.createdAt ?? record.created_at;
   if (typeof candidate === 'string') {
     const parsed = Date.parse(candidate);
     if (Number.isFinite(parsed)) return parsed;
@@ -75,7 +77,7 @@ function mergeRecordList(local: unknown[], remote: unknown[], storeName: string)
     const remoteTime = recordTime(row);
     const localTime = recordTime(localRow);
 
-    if (remoteTime >= localTime) merged.set(key, item);
+    if (remoteTime > localTime) merged.set(key, item);
   });
 
   return [...merged.values()];

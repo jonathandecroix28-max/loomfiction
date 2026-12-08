@@ -22,13 +22,13 @@ interface SheetCardItemProps {
   card: IdeaResponse;
   index: number;
   total: number;
+  accentColor?: string;
   autoFocus?: boolean;
   onMove: (index: number, delta: -1 | 1) => void;
   onDelete: (card: IdeaResponse) => void;
   onSaveDescription: (card: IdeaResponse, description: string) => Promise<boolean>;
   onEditorChange?: (cardId: number, editor: Editor | null) => void;
   onCardUpdated: () => void;
-  /** Roman de la fiche + table fiche → roman : limite les mentions au même roman. */
   mentionScope: MentionScope;
 }
 
@@ -41,6 +41,7 @@ export function SheetCardItem({
   card,
   index,
   total,
+  accentColor = '#d97706',
   onMove,
   onDelete,
   onSaveDescription,
@@ -57,6 +58,7 @@ export function SheetCardItem({
 
   const [isRenaming, setIsRenaming] = useState(false);
   const [draftTitle, setDraftTitle] = useState(card.name);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const cardContainerRef = useRef<HTMLDivElement>(null);
   const mentionableSheets = useMemo(() => filterMentionableSheets(sheets, mentionScope), [sheets, mentionScope]);
@@ -105,7 +107,6 @@ export function SheetCardItem({
     extensions: [
       StarterKit,
       createSheetMentionExtension(getSheets, {
-        // Tant que la table des romans n'est pas chargée, on ne touche à rien (collage inclus).
         isSheetMentionable: (sheetId) => {
           const scope = getMentionScope();
           return !scope.ready || isSheetMentionable(sheetId, scope);
@@ -131,13 +132,11 @@ export function SheetCardItem({
 
   useEffect(() => {
     if (!cardContainerRef.current || !editor) return;
-    
     const tippyDelegate = setupMentionPopovers(
-      cardContainerRef.current, 
-      (path: string) => navigate(path), 
-      editor
+      cardContainerRef.current,
+      (path: string) => navigate(path),
+      editor,
     );
-    
     return () => tippyDelegate.destroy();
   }, [editor, navigate]);
 
@@ -148,6 +147,7 @@ export function SheetCardItem({
   }, [editor, card.id, onEditorChange]);
 
   const startRenaming = () => {
+    setConfirmingDelete(false);
     setDraftTitle(card.name);
     setIsRenaming(true);
   };
@@ -166,37 +166,60 @@ export function SheetCardItem({
         name: newName,
       });
       setIsRenaming(false);
-      toast.success('Caractéristique renommée');
+      toast.success('Duite renommée');
       onCardUpdated();
       notifyDataChanged('sheet-page');
     } catch (err) {
       console.error('Erreur renommage caractéristique :', err);
-      toast.error('Impossible de renommer la caractéristique.');
+      toast.error('Impossible de renommer cette duite.');
     }
   };
 
+  const rankLabel = String(index + 1).padStart(2, '0');
+
   return (
-    <div ref={cardContainerRef} className="rounded-2xl border border-amber-900/25 bg-neutral-950/70 p-4 shadow-xl sm:p-5">
+    <div
+      ref={cardContainerRef}
+      className="relative overflow-hidden rounded-r-2xl rounded-l-md border border-amber-900/25 border-l-2 bg-neutral-950/75 p-4 shadow-xl sm:p-5"
+      style={{
+        borderLeftColor: accentColor,
+        backgroundImage: `linear-gradient(90deg, color-mix(in srgb, ${accentColor} 6%, transparent) 0%, transparent 35%)`,
+      }}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
+          <div className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.2em] text-amber-300/50">
+            <span>Duite {rankLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {index + 1}/{total}
+            </span>
+          </div>
+
           {isRenaming ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void saveTitle();
               }}
-              className="flex items-center gap-2"
+              className="flex flex-wrap items-center gap-2"
             >
               <input
                 type="text"
                 autoFocus
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
-                className="w-full rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-1 font-serif text-lg font-bold text-amber-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setIsRenaming(false);
+                    setDraftTitle(card.name);
+                  }
+                }}
+                className="min-w-0 flex-1 rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-1 font-serif text-lg font-bold text-amber-100 focus:border-amber-500 focus:outline-none"
               />
               <button
                 type="submit"
-                className="touch-target cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-3 py-1.5 text-xs font-medium text-amber-50 hover:bg-amber-600"
+                className="touch-target cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-3 py-1.5 font-sans text-xs font-medium text-amber-50 hover:bg-amber-600"
               >
                 OK
               </button>
@@ -206,27 +229,50 @@ export function SheetCardItem({
                   setIsRenaming(false);
                   setDraftTitle(card.name);
                 }}
-                className="touch-target cursor-pointer rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-neutral-800"
+                className="touch-target cursor-pointer rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 font-sans text-xs font-medium text-amber-200 hover:bg-neutral-800"
               >
                 Annuler
               </button>
             </form>
           ) : (
-            <h3 className="font-serif text-lg font-bold text-amber-100 wrap-break-word sm:text-xl">{card.name}</h3>
+            <h3 className="wrap-break-word font-serif text-lg font-bold text-amber-100 sm:text-xl">{card.name}</h3>
           )}
 
-          <p role="status" className={`mt-0.5 h-4 font-sans text-[11px] ${state === 'error' ? 'text-red-400' : 'text-amber-200/50'}`}>
-            {state === 'saving' && 'Enregistrement…'}
-            {state === 'saved' && 'Enregistré'}
-            {state === 'error' && (
-              <>
-                Échec de l’enregistrement.{' '}
-                <button type="button" onClick={() => void flush()} className="cursor-pointer underline">
-                  Réessayer
-                </button>
-              </>
-            )}
-          </p>
+          {confirmingDelete ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-red-900/40 bg-red-950/35 px-3 py-1.5 font-sans text-xs text-red-200">
+              <span>Retirer cette duite ?</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingDelete(false);
+                  onDelete(card);
+                }}
+                className="cursor-pointer rounded-lg bg-red-700 px-2.5 py-1 font-medium text-white hover:bg-red-600"
+              >
+                Supprimer
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(false)}
+                className="cursor-pointer rounded-lg px-2 py-1 text-red-200/80 hover:bg-red-900/40"
+              >
+                Garder
+              </button>
+            </div>
+          ) : (
+            <p role="status" className={`mt-0.5 h-4 font-sans text-[11px] ${state === 'error' ? 'text-red-400' : 'text-amber-200/50'}`}>
+              {state === 'saving' && 'Enregistrement…'}
+              {state === 'saved' && 'Tissé et enregistré'}
+              {state === 'error' && (
+                <>
+                  Échec de l’enregistrement.{' '}
+                  <button type="button" onClick={() => void flush()} className="cursor-pointer underline">
+                    Réessayer
+                  </button>
+                </>
+              )}
+            </p>
+          )}
         </div>
 
         <div className="hidden shrink-0 items-center gap-1.5 font-sans sm:flex">
@@ -234,7 +280,8 @@ export function SheetCardItem({
             type="button"
             disabled={index === 0}
             onClick={() => onMove(index, -1)}
-            aria-label="Monter la carte"
+            aria-label="Monter la duite"
+            title="Monter dans la trame"
             className={`${iconBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
           >
             <IconUp className="size-4" aria-hidden="true" />
@@ -243,7 +290,8 @@ export function SheetCardItem({
             type="button"
             disabled={index === total - 1}
             onClick={() => onMove(index, 1)}
-            aria-label="Descendre la carte"
+            aria-label="Descendre la duite"
+            title="Descendre dans la trame"
             className={`${iconBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
           >
             <IconDown className="size-4" aria-hidden="true" />
@@ -251,15 +299,17 @@ export function SheetCardItem({
           <button
             type="button"
             onClick={startRenaming}
-            aria-label="Modifier le titre"
+            aria-label="Modifier le titre de la duite"
+            title="Renommer sur place"
             className={`${iconBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
           >
             <IconEdit className="size-4" aria-hidden="true" />
           </button>
           <button
             type="button"
-            onClick={() => onDelete(card)}
-            aria-label="Supprimer la carte"
+            onClick={() => setConfirmingDelete((v) => !v)}
+            aria-label="Supprimer la duite"
+            title="Supprimer cette duite"
             className={`${iconBtn} border-red-900/30 bg-red-950/50 text-red-300 hover:bg-red-900/80`}
           >
             <IconDelete className="size-4" aria-hidden="true" />
@@ -268,12 +318,12 @@ export function SheetCardItem({
 
         <ActionMenu
           className="shrink-0 sm:hidden"
-          label={`Actions de la carte ${card.name}`}
+          label={`Actions de la duite ${card.name}`}
           items={[
             { key: 'up', label: 'Monter', icon: IconUp, disabled: index === 0, onSelect: () => onMove(index, -1) },
             { key: 'down', label: 'Descendre', icon: IconDown, disabled: index === total - 1, onSelect: () => onMove(index, 1) },
-            { key: 'edit', label: 'Modifier le titre', icon: IconEdit, onSelect: startRenaming },
-            { key: 'delete', label: 'Supprimer la carte', icon: IconDelete, danger: true, separatorBefore: true, onSelect: () => onDelete(card) },
+            { key: 'edit', label: 'Renommer sur place', icon: IconEdit, onSelect: startRenaming },
+            { key: 'delete', label: 'Supprimer la duite', icon: IconDelete, danger: true, separatorBefore: true, onSelect: () => setConfirmingDelete(true) },
           ]}
         />
       </div>
@@ -285,7 +335,7 @@ export function SheetCardItem({
               aria-hidden="true"
               className="pointer-events-none absolute left-[calc(0.75rem+1px)] right-3 top-[calc(0.5rem+1px)] font-serif italic leading-relaxed text-amber-200/35"
             >
-              À compléter… écrivez directement ici (@ pour citer une fiche)
+              À tisser… écrivez directement ici (@ pour citer une fiche)
             </p>
           )}
           <EditorContent editor={editor} />
@@ -294,3 +344,5 @@ export function SheetCardItem({
     </div>
   );
 }
+
+export default SheetCardItem;

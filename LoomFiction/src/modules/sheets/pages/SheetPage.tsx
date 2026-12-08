@@ -1,978 +1,981 @@
-import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
-import DOMPurify from 'dompurify';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useSheetPage } from '../hooks/useSheetPage';
-import { useSheets } from '../hooks/useSheets';
-import { SheetCardItem } from '../components/SheetCardItem';
-import { SheetDocument } from '../components/SheetDocument';
-import { ActionMenu, type ActionMenuItem } from '../components/ActionMenu';
-import { AttachNotesModal } from '../components/AttachNotesModal';
-import { SheetConfigModal } from '../components/SheetConfigModal';
-import { MentionDetection, type DetectionTarget } from '../../editor/components/MentionDetection';
-import { ExplorerBridge } from '../../../hooks/explorerBridge';
-import { SheetNetwork } from '../components/SheetNetwork';
-import { DiffView } from '../../../components/diff/DiffView';
-import { filterMentionableSheets, useSheetBookMap } from '../../editor/utils/mentionScope';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import type { Editor } from '@tiptap/core';
 import { offlineIdeaService } from '../../../services/offlineIdeaService';
 import { offlineSheetService } from '../../../services/offlineSheetService';
 import { offlineSheetVersionService } from '../../../services/offlineSheetVersionService';
-import { exportSheetToJson, exportSheetToMarkdownFile } from '../services/sheetExchange';
-import { bookOfSheet, toUpsert } from '../sheetLinks';
+import { offlineBookService } from '../../../services/offlineBookService';
+import { useCategories } from '../../categories/hooks/useCategories';
+import { useSheets } from '../hooks/useSheets';
+import { useSheetImages } from '../hooks/useSheetImages';
 import type { IdeaResponse } from '../../../types/idea';
-import type { SheetVersionResponse } from '../../../types/sheetVersion';
-import { useConfirm, useToast } from '../../../components/feedback/FeedbackProvider';
-import { notifyDataChanged, useDataChanged } from '../../../hooks/useDataChanged';
-import { useExplorerOpen } from '../../../hooks/explorerOpenStore';
+import type { SheetResponse } from '../../../types/sheet';
+import type { SheetVersion } from '../../../types/sheetVersion';
+import type { BookResponse } from '../../../types/book';
+import { useToast, useConfirm } from '../../../components/feedback/FeedbackProvider';
+import { SheetCardItem } from '../components/SheetCardItem';
+import { SheetConfigPanel } from '../components/SheetConfigPanel';
+import { AttachNotesPanel } from '../components/AttachNotesPanel';
+import { SheetDocument } from '../components/SheetDocument';
+import { SheetNetwork } from '../components/SheetNetwork';
 import {
+  IconBack as IconArrowLeft,
   IconAdd,
-  IconAttach,
-  IconBack,
-  IconCopy,
-  IconDelete,
-  IconEdit,
-  IconFile,
-  IconHistory,
-  IconMenu,
-  IconPrint,
-  IconSave,
-  IconSettings,
+  IconBooks,
   IconClose,
+  IconEdit,
+  IconHistory,
+  IconPrint,
+  IconSearch,
 } from '../../../components/icons';
+import { ActionMenu } from '../components/ActionMenu';
+import { useExplorerOpen } from '../../../hooks/useExplorerOpen';
+import { useDataChanged, notifyDataChanged } from '../../../hooks/useDataChanged';
+import {
+  isSheetMentionable,
+  useSheetBookMap,
+  type MentionScope,
+} from '../../editor/utils/mentionScope';
+import { htmlToText } from '../../../utils/versions/htmlText';
+import { bookOfSheet, toUpsert } from '../sheetLinks';
 
-type Mode = 'cards' | 'document' | 'network';
+type ViewMode = 'cards' | 'document' | 'network';
 
-function versionFromNavigationState(state: unknown, sheetId: number | null): SheetVersionResponse | null {
-  const version = (state as { version?: SheetVersionResponse } | null)?.version;
-  return version && sheetId !== null && version.sheetId === sheetId ? version : null;
+interface MentionMatchSummary {
+  sheet: SheetResponse;
+  count: number;
 }
 
-const toolbarBtn = 'cursor-pointer rounded-xl border px-4 py-2.5 text-sm font-medium transition touch-target';
+interface CardMentionUpdate {
+  cardId: number;
+  html: string;
+}
 
-function htmlToMarkdown(html: string): string {
-  if (!html.trim()) return '';
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  const cleanHtml = DOMPurify.sanitize(html, {
-    ADD_ATTR: ['data-type', 'data-id', 'data-label'],
-  });
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
-  const document = new DOMParser().parseFromString(cleanHtml, 'text/html');
+function formatQuickTextAsHtml(raw: string): string {
+  const paragraphs = raw
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
 
-  const inline = (node: Node): string => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-    if (!(node instanceof Element)) return '';
+  if (paragraphs.length === 0) return '';
 
-    if (node.matches('[data-type="mention"]')) {
-      const label = node.getAttribute('data-label')?.trim() || node.textContent?.trim() || '';
-      return label ? `@${label.replace(/^@/, '')}` : '';
+  return paragraphs
+    .map((block) => {
+      const escaped = escapeHtmlAttr(block).replace(/\n/g, '<br />');
+      return `<p>${escaped}</p>`;
+    })
+    .join('');
+}
+
+function detectSheetMentions(
+  currentSheet: SheetResponse,
+  cards: IdeaResponse[],
+  allSheets: SheetResponse[],
+  mentionScope: MentionScope,
+): { matches: MentionMatchSummary[]; cardUpdates: CardMentionUpdate[] } {
+  const candidates = allSheets
+    .filter((candidate) => {
+      if (candidate.id === currentSheet.id || !candidate.name.trim()) return false;
+      return isSheetMentionable(candidate.id, mentionScope);
+    })
+    .sort((a, b) => b.name.length - a.name.length);
+
+  const countsById = new Map<number, MentionMatchSummary>();
+  const cardUpdates: CardMentionUpdate[] = [];
+
+  for (const card of cards) {
+    const sourceHtml = card.description ?? '';
+    if (!sourceHtml.trim()) continue;
+
+    let nextHtml = sourceHtml;
+    let cardChanged = false;
+
+    for (const target of candidates) {
+      const pattern = new RegExp(
+        `(<span[^>]*data-type="mention"[^>]*>[\\s\\S]*?<\\/span>)|(^|[\\s(>])@?(${escapeRegExp(target.name)})(?=[\\s.,!?;:)<]|$)`,
+        'gi',
+      );
+
+      nextHtml = nextHtml.replace(pattern, (fullMatch, existingMention, prefix, matchedName) => {
+        if (existingMention) return existingMention;
+        if (!matchedName) return fullMatch;
+
+        cardChanged = true;
+        const prev = countsById.get(target.id);
+        countsById.set(target.id, {
+          sheet: target,
+          count: (prev?.count ?? 0) + 1,
+        });
+
+        const safeLabel = escapeHtmlAttr(target.name);
+        return `${prefix ?? ''}<span class="inline-flex items-center gap-0.5 font-semibold text-amber-300 underline decoration-amber-600/60 decoration-dotted cursor-pointer hover:bg-amber-950/60 px-1 py-0.5 rounded transition-colors mention-item" data-type="mention" data-id="${target.id}" data-label="${safeLabel}"><span class="mention-at">@</span>${safeLabel}</span>`;
+      });
     }
 
-    const content = Array.from(node.childNodes).map(inline).join('');
-
-    switch (node.tagName.toLowerCase()) {
-      case 'br':
-        return '\n';
-      case 'strong':
-      case 'b':
-        return content ? `**${content}**` : '';
-      case 'em':
-      case 'i':
-        return content ? `*${content}*` : '';
-      case 'code':
-        return content ? `\`${content.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\`` : '';
-      case 'a': {
-        const href = node.getAttribute('href')?.trim();
-        return href ? `[${content}](${href})` : content;
-      }
-      default:
-        return content;
+    if (cardChanged && nextHtml !== sourceHtml) {
+      cardUpdates.push({ cardId: card.id, html: nextHtml });
     }
+  }
+
+  return {
+    matches: Array.from(countsById.values()),
+    cardUpdates,
   };
-
-  const blocks = (node: Node): string => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-    if (!(node instanceof Element)) return '';
-
-    if (node.matches('[data-type="mention"]')) return inline(node);
-
-    const tag = node.tagName.toLowerCase();
-    const children = Array.from(node.childNodes);
-
-    if (tag === 'ul' || tag === 'ol') {
-      const items = children
-        .filter((child): child is Element => child instanceof Element && child.tagName.toLowerCase() === 'li')
-        .map((item, index) => {
-          const text = Array.from(item.childNodes).map(blocks).join('').trim();
-          const prefix = tag === 'ol' ? `${index + 1}. ` : '- ';
-          return text ? `${prefix}${text}` : '';
-        })
-        .filter(Boolean);
-      return items.join('\n');
-    }
-
-    if (tag === 'li') return children.map(blocks).join('');
-    if (tag === 'blockquote') {
-      const content = children.map(blocks).join('').trim();
-      return content.split('\n').map((line) => `> ${line}`).join('\n');
-    }
-    if (/^h[1-6]$/.test(tag)) {
-      const level = Number(tag.slice(1));
-      return `${'#'.repeat(level)} ${children.map(inline).join('').trim()}`;
-    }
-    if (tag === 'p' || tag === 'div' || tag === 'section') {
-      const content = children.map((child) => {
-        if (child instanceof Element && ['ul', 'ol', 'blockquote'].includes(child.tagName.toLowerCase())) {
-          return blocks(child);
-        }
-        return inline(child);
-      }).join('').trim();
-      return content;
-    }
-
-    if (tag === 'br') return '\n';
-    return children.map((child) => {
-      if (child instanceof Element && /^(p|div|section|ul|ol|blockquote|h[1-6])$/.test(child.tagName.toLowerCase())) {
-        return blocks(child);
-      }
-      return inline(child);
-    }).join('');
-  };
-
-  return Array.from(document.body.childNodes)
-    .map(blocks)
-    .join('\n\n')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
 export function SheetPage() {
   const { sheetId } = useParams<{ sheetId: string }>();
   const navigate = useNavigate();
-  const location = useLocation();
-  const confirm = useConfirm();
   const toast = useToast();
-  const numSheetId = sheetId ? Number(sheetId) : null;
+  const confirm = useConfirm();
+  const { categories, isLoading: categoriesLoading } = useCategories();
+  const { sheets, isLoading: sheetsLoading, refreshSheets } = useSheets();
+  const { images } = useSheetImages();
 
-  const { sheet, category, cards, setCards, isLoading, error, reload } = useSheetPage(numSheetId);
-
-  const [mode, setMode] = useState<Mode>('cards');
+  const [cards, setCards] = useState<IdeaResponse[]>([]);
+  const [books, setBooks] = useState<BookResponse[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [newCardName, setNewCardName] = useState('');
+  const [showAddCard, setShowAddCard] = useState(false);
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [quickDraft, setQuickDraft] = useState('');
+  const [savingQuickDraft, setSavingQuickDraft] = useState(false);
   const [isConfigOpen, setIsConfigOpen] = useState(false);
-  const [isAttachOpen, setIsAttachOpen] = useState(false);
+  const [isAttachNotesOpen, setIsAttachNotesOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('cards');
+  const [isNetworkImmersive, setIsNetworkImmersive] = useState(false);
+  const [detectingMentions, setDetectingMentions] = useState(false);
+  const [savingVersion, setSavingVersion] = useState(false);
+  const [versionToInspect, setVersionToInspect] = useState<SheetVersion | null>(null);
+  const [restoringVersion, setRestoringVersion] = useState(false);
+
   const [isExplorerOpen, setIsExplorerOpen] = useExplorerOpen();
-  const [isHeaderHidden, setIsHeaderHidden] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('sheet-network-header-hidden') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [draftName, setDraftName] = useState('');
-  const [feedback, setFeedback] = useState('');
 
-  const [storedVersion, setActiveVersion] = useState<SheetVersionResponse | null>(() =>
-    versionFromNavigationState(location.state, numSheetId),
+  useEffect(() => {
+    if (viewMode !== 'network') setIsNetworkImmersive(false);
+  }, [viewMode]);
+
+  const numericSheetId = sheetId ? Number(sheetId) : NaN;
+  const sheet = useMemo(
+    () => sheets.find((s) => s.id === numericSheetId) ?? null,
+    [sheets, numericSheetId],
   );
-  const activeVersion = storedVersion && sheet && storedVersion.sheetId === sheet.id ? storedVersion : null;
-  const [viewMode, setViewMode] = useState<'diff' | 'edit'>('diff');
-  const [hideIdenticalLines, setHideIdenticalLines] = useState(false);
-  const [reviewDecisions, setReviewDecisions] = useState<Record<number, boolean>>({});
-  const [isReviewPreview, setIsReviewPreview] = useState(false);
-  const [reviewPreviewCards, setReviewPreviewCards] = useState<IdeaResponse[]>([]);
-  const [isApplyingReview, setIsApplyingReview] = useState(false);
-
-  const [appliedLocationKey, setAppliedLocationKey] = useState(location.key);
-  if (location.key !== appliedLocationKey) {
-    setAppliedLocationKey(location.key);
-    setActiveVersion(versionFromNavigationState(location.state, numSheetId));
-    setViewMode('diff');
-    setHideIdenticalLines(false);
-    setReviewDecisions({});
-    setIsReviewPreview(false);
-    setReviewPreviewCards([]);
-  }
-
-  const { sheets: allSheets, refreshSheets } = useSheets();
-
-  const { bookBySheet, ready: bookMapReady } = useSheetBookMap(allSheets);
-  const mentionScope = useMemo(
-    () => ({ targetBookId: bookOfSheet(cards) ?? null, bookBySheet, ready: bookMapReady }),
-    [cards, bookBySheet, bookMapReady],
+  const category = useMemo(
+    () => (sheet ? categories.find((c) => c.id === sheet.categoryId) ?? null : null),
+    [categories, sheet],
   );
-  const mentionableSheets = useMemo(() => filterMentionableSheets(allSheets, mentionScope), [allSheets, mentionScope]);
+  const sheetBook = useMemo(() => {
+    const id = bookOfSheet(cards);
+    return id == null ? null : books.find((b) => b.id === id) ?? null;
+  }, [cards, books]);
 
-  useDataChanged((source) => {
-    if (source === 'sheet-page') return;
-    void refreshSheets();
-    void reload();
-  });
+  const { bookBySheet, ready: bookMapReady } = useSheetBookMap(sheets);
+  const mentionScope = useMemo<MentionScope>(
+    () => ({
+      targetBookId: sheetBook?.id ?? null,
+      bookBySheet,
+      ready: bookMapReady && !categoriesLoading && !sheetsLoading,
+    }),
+    [sheetBook?.id, bookBySheet, bookMapReady, categoriesLoading, sheetsLoading],
+  );
+
   const editorsRef = useRef(new Map<number, Editor>());
-  const [detectTargets, setDetectTargets] = useState<DetectionTarget[] | null>(null);
-
-  const registerEditor = useCallback((cardId: number, editor: Editor | null) => {
+  const setCardEditor = useCallback((cardId: number, editor: Editor | null) => {
     if (editor) editorsRef.current.set(cardId, editor);
     else editorsRef.current.delete(cardId);
   }, []);
 
   useEffect(() => {
-    if (!isLoading && (error || !sheet)) {
-      navigate('/404', { replace: true });
-    }
-  }, [isLoading, error, sheet, navigate]);
+    offlineBookService
+      .getAll()
+      .then((list) => setBooks(list ?? []))
+      .catch((err) => console.error('Erreur de chargement des romans :', err));
+  }, []);
 
-  const toggleHeader = () => {
-    const next = !isHeaderHidden;
-    setIsHeaderHidden(next);
-    try {
-      localStorage.setItem('sheet-network-header-hidden', next ? '1' : '0');
-    } catch {
-      /* préférence non mémorisée : sans conséquence */
-    }
-  };
-
-  const filled = cards.filter((card) => card.description?.trim()).length;
-
-  const flash = (text: string) => {
-    setFeedback(text);
-    setTimeout(() => setFeedback(''), 2500);
-  };
-
-  const openCreateCard = () => {
-    if (!sheet) return;
-    const currentSheet = sheet;
-    const createNewCard = async () => {
-      try {
-        await offlineIdeaService.create({
-          name: 'Nouvelle caractéristique',
-          description: '',
-          categoryId: currentSheet.categoryId,
-          sheetId: currentSheet.id,
-          status: 'draft',
-          sortOrder: cards.length,
-          bookId: bookOfSheet(cards),
-        });
-        await reload();
-        notifyDataChanged('sheet-page');
-        toast.success('Caractéristique ajoutée');
-      } catch (err) {
-        console.error('Erreur lors de la création de la carte :', err);
-        toast.error('Impossible d’ajouter la caractéristique.');
-      }
-    };
-    void createNewCard();
-  };
-
-  const openDetection = () => {
-    const targets = cards.flatMap((card) => {
-      const editor = editorsRef.current.get(card.id);
-      return editor ? [{ id: card.id, label: card.name, editor }] : [];
-    });
-    setDetectTargets(targets);
-  };
-
-  const moveCard = async (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= cards.length) return;
-
-    const reordered = [...cards];
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    const withOrder = reordered.map((card, position) => ({ ...card, sortOrder: position }));
-
-    setCards(withOrder);
-
-    try {
-      for (const [position, card] of withOrder.entries()) {
-        const before = cards.find((c) => c.id === card.id);
-        if (before?.sortOrder !== position) {
-          await offlineIdeaService.update(card.id, toUpsert(card));
-        }
-      }
-      notifyDataChanged('sheet-page');
-    } catch (err) {
-      console.error('Erreur lors du changement d’ordre :', err);
-      await reload();
-    }
-  };
-
-  const saveCardDescription = async (card: IdeaResponse, description: string): Promise<boolean> => {
-    if (activeVersion && viewMode === 'diff') return false;
-    try {
-      await offlineIdeaService.update(card.id, { ...toUpsert(card), description });
-      setCards((current) => current.map((item) => (item.id === card.id ? { ...item, description } : item)));
-      return true;
-    } catch (err) {
-      console.error("Erreur lors de l'enregistrement de la description :", err);
-      return false;
-    }
-  };
-
-  const deleteCard = async (card: IdeaResponse) => {
-    const ok = await confirm({
-      title: `Supprimer la carte « ${card.name} » ?`,
-      message: 'Cette action est irréversible.',
-      tone: 'danger',
-    });
-    if (!ok) return;
-
-    try {
-      await offlineIdeaService.remove(card.id);
-      await reload();
-      notifyDataChanged('sheet-page');
-      toast.success('Carte supprimée');
-    } catch (err) {
-      console.error('Erreur lors de la suppression de la carte :', err);
-      toast.error('Impossible de supprimer cette carte.');
-    }
-  };
-
-  const saveName = async () => {
-    if (!sheet) return;
-    const currentSheet = sheet;
-    const name = draftName.trim();
-    if (!name) return;
-
-    try {
-      await offlineSheetService.update(currentSheet.id, { name });
-      setIsRenaming(false);
-      notifyDataChanged('sheet-page');
-      await reload();
-      toast.success('Fiche renommée');
-    } catch (err) {
-      console.error('Erreur lors du renommage de la fiche :', err);
-      toast.error('Impossible de renommer la fiche.');
-    }
-  };
-
-  const deleteSheet = async () => {
-    if (!sheet) return;
-    const currentSheet = sheet;
-    const ok = await confirm({
-      title: `Supprimer la fiche « ${currentSheet.name} » ?`,
-      message: 'Cette action est irréversible.',
-      tone: 'danger',
-    });
-    if (!ok) return;
-
-    try {
-      await offlineSheetService.remove(currentSheet.id);
-      notifyDataChanged('sheet-page');
-      toast.success('Fiche supprimée');
-      navigate('/ideas', { replace: true });
-    } catch (err) {
-      console.error('Erreur lors de la suppression de la fiche :', err);
-    }
-  };
-
-  const saveVersion = async () => {
-    if (!sheet) return;
-    const currentSheet = sheet;
-    try {
-      const version = await offlineSheetVersionService.createFromSheet(currentSheet, cards);
-      notifyDataChanged('sheet-page');
-      flash(`Version ${version.versionNumber} enregistrée (${cards.length} cartes).`);
-    } catch (err) {
-      console.error('Erreur version :', err);
-      flash('Impossible d’enregistrer la version.');
-    }
-  };
-
-  const diffGroups = useMemo(() => {
-    type TextBlock = { text: string; raw: string; card: IdeaResponse };
-    type EqualGroup = { type: 'equal'; oldBlock: TextBlock; currentBlock: TextBlock; oldLine: number; currentLine: number };
-    type ChangeGroup = { type: 'change'; id: number; oldBlocks: TextBlock[]; currentBlocks: TextBlock[]; oldStart: number; currentStart: number };
-
-    if (!activeVersion || viewMode !== 'diff') {
-      return { groups: [] as Array<EqualGroup | ChangeGroup>, rows: [] as Array<{ left: string | null; right: string | null; type: 'equal' | 'removed' | 'added'; leftLine: number | null; rightLine: number | null; hunkId: number | null }> };
-    }
-
-    const cardsToBlocks = (list: IdeaResponse[]): TextBlock[] => list.map((card) => {
-      const description = htmlToMarkdown(card.description || '');
-      const name = String(card.name || 'Carte sans nom');
-      const raw = [`### ${name}`, description].filter(Boolean).join('\n');
-      const text = JSON.stringify({ id: card.id, name, description, sortOrder: card.sortOrder });
-      return { text, raw, card };
-    });
-
-    const oldBlocks = cardsToBlocks(
-      (activeVersion.cards || []).map((card) => ({ createdAt: '', updatedAt: '', ...card })),
-    );
-    const currentBlocks = cardsToBlocks(cards);
-    const maxCells = 2_000_000;
-    const events: Array<{ type: 'equal' | 'removed' | 'added'; oldIndex?: number; currentIndex?: number }> = [];
-
-    if (oldBlocks.length * currentBlocks.length > maxCells) {
-      oldBlocks.forEach((_, oldIndex) => events.push({ type: 'removed', oldIndex }));
-      currentBlocks.forEach((_, currentIndex) => events.push({ type: 'added', currentIndex }));
-    } else {
-      const dp = Array.from({ length: oldBlocks.length + 1 }, () => new Uint32Array(currentBlocks.length + 1));
-      for (let i = oldBlocks.length - 1; i >= 0; i--) {
-        for (let j = currentBlocks.length - 1; j >= 0; j--) {
-          dp[i][j] = oldBlocks[i].text === currentBlocks[j].text
-            ? dp[i + 1][j + 1] + 1
-            : Math.max(dp[i + 1][j], dp[i][j + 1]);
-        }
-      }
-      let i = 0, j = 0;
-      while (i < oldBlocks.length && j < currentBlocks.length) {
-        if (oldBlocks[i].text === currentBlocks[j].text) {
-          events.push({ type: 'equal', oldIndex: i++, currentIndex: j++ });
-        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-          events.push({ type: 'removed', oldIndex: i++ });
-        } else {
-          events.push({ type: 'added', currentIndex: j++ });
-        }
-      }
-      while (i < oldBlocks.length) events.push({ type: 'removed', oldIndex: i++ });
-      while (j < currentBlocks.length) events.push({ type: 'added', currentIndex: j++ });
-    }
-
-    const groups: Array<EqualGroup | ChangeGroup> = [];
-    let cursor = 0;
-    let changeId = 0;
-    while (cursor < events.length) {
-      const event = events[cursor];
-      if (event.type === 'equal') {
-        const oldIndex = event.oldIndex!;
-        const currentIndex = event.currentIndex!;
-        groups.push({ type: 'equal', oldBlock: oldBlocks[oldIndex], currentBlock: currentBlocks[currentIndex], oldLine: oldIndex + 1, currentLine: currentIndex + 1 });
-        cursor++;
-        continue;
-      }
-      const oldIndexes: number[] = [];
-      const currentIndexes: number[] = [];
-      while (cursor < events.length && events[cursor].type !== 'equal') {
-        const changed = events[cursor++];
-        if (changed.type === 'removed') oldIndexes.push(changed.oldIndex!);
-        if (changed.type === 'added') currentIndexes.push(changed.currentIndex!);
-      }
-      groups.push({
-        type: 'change',
-        id: changeId++,
-        oldBlocks: oldIndexes.map((index) => oldBlocks[index]),
-        currentBlocks: currentIndexes.map((index) => currentBlocks[index]),
-        oldStart: oldIndexes.length ? oldIndexes[0] + 1 : 0,
-        currentStart: currentIndexes.length ? currentIndexes[0] + 1 : 0,
-      });
-    }
-
-    type DiffRow = {
-      left: string | null; right: string | null; type: 'equal' | 'removed' | 'added';
-      leftLine: number | null; rightLine: number | null; hunkId: number | null;
-    };
-    const rows: DiffRow[] = [];
-    let oldLineNumber = 1;
-    let currentLineNumber = 1;
-
-    const appendLineDiff = (oldRaw: string, currentRaw: string, hunkId: number | null) => {
-      const oldLines = oldRaw.split(/\r?\n/);
-      const currentLines = currentRaw.split(/\r?\n/);
-      const lineEvents: Array<{ type: 'equal' | 'removed' | 'added'; oldIndex?: number; currentIndex?: number }> = [];
-      if (oldLines.length * currentLines.length > maxCells) {
-        oldLines.forEach((_, oldIndex) => lineEvents.push({ type: 'removed', oldIndex }));
-        currentLines.forEach((_, currentIndex) => lineEvents.push({ type: 'added', currentIndex }));
-      } else {
-        const lineDp = Array.from({ length: oldLines.length + 1 }, () => new Uint32Array(currentLines.length + 1));
-        for (let i = oldLines.length - 1; i >= 0; i--) {
-          for (let j = currentLines.length - 1; j >= 0; j--) {
-            lineDp[i][j] = oldLines[i] === currentLines[j]
-              ? lineDp[i + 1][j + 1] + 1
-              : Math.max(lineDp[i + 1][j], lineDp[i][j + 1]);
-          }
-        }
-        let i = 0;
-        let j = 0;
-        while (i < oldLines.length && j < currentLines.length) {
-          if (oldLines[i] === currentLines[j]) lineEvents.push({ type: 'equal', oldIndex: i++, currentIndex: j++ });
-          else if (lineDp[i + 1][j] >= lineDp[i][j + 1]) lineEvents.push({ type: 'removed', oldIndex: i++ });
-          else lineEvents.push({ type: 'added', currentIndex: j++ });
-        }
-        while (i < oldLines.length) lineEvents.push({ type: 'removed', oldIndex: i++ });
-        while (j < currentLines.length) lineEvents.push({ type: 'added', currentIndex: j++ });
-      }
-      lineEvents.forEach((event) => {
-        if (event.type === 'equal') {
-          rows.push({ left: oldLines[event.oldIndex!], right: currentLines[event.currentIndex!], type: 'equal', leftLine: oldLineNumber++, rightLine: currentLineNumber++, hunkId });
-        } else if (event.type === 'removed') {
-          rows.push({ left: oldLines[event.oldIndex!], right: null, type: 'removed', leftLine: oldLineNumber++, rightLine: null, hunkId });
-        } else {
-          rows.push({ left: null, right: currentLines[event.currentIndex!], type: 'added', leftLine: null, rightLine: currentLineNumber++, hunkId });
-        }
-      });
-    };
-
-    const appendOneSided = (raw: string, side: 'old' | 'current', hunkId: number) => {
-      raw.split(/\r?\n/).forEach((line) => {
-        if (side === 'old') rows.push({ left: line, right: null, type: 'removed', leftLine: oldLineNumber++, rightLine: null, hunkId });
-        else rows.push({ left: null, right: line, type: 'added', leftLine: null, rightLine: currentLineNumber++, hunkId });
-      });
-    };
-
-    groups.forEach((group) => {
-      if (group.type === 'equal') {
-        appendLineDiff(group.oldBlock.raw, group.currentBlock.raw, null);
+  const loadSheetData = useCallback(
+    async ({ silent = false }: { silent?: boolean } = {}) => {
+      if (!sheetId || Number.isNaN(numericSheetId)) {
+        if (!silent) setLoading(false);
         return;
       }
-      const remainingCurrent = new Map(group.currentBlocks.map((block) => [block.card.id, block]));
-      group.oldBlocks.forEach((oldBlock) => {
-        const currentBlock = remainingCurrent.get(oldBlock.card.id);
-        if (currentBlock) {
-          appendLineDiff(oldBlock.raw, currentBlock.raw, group.id);
-          remainingCurrent.delete(oldBlock.card.id);
-        } else {
-          appendOneSided(oldBlock.raw, 'old', group.id);
-        }
-      });
-      remainingCurrent.forEach((block) => appendOneSided(block.raw, 'current', group.id));
-    });
-    return { groups, rows };
-  }, [activeVersion, viewMode, cards]);
 
-  const changeGroups = useMemo(
-    () => diffGroups.groups.filter((group) => group.type === 'change'),
-    [diffGroups],
+      if (!silent) setLoading(true);
+      try {
+        const allIdeas = await offlineIdeaService.getAll();
+        const sheetCards = (allIdeas || [])
+          .filter((idea) => idea.sheetId === numericSheetId)
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id);
+        setCards(sheetCards);
+      } catch (err) {
+        console.error('Erreur lors du chargement de la fiche :', err);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [sheetId, numericSheetId],
   );
 
-  // Immersion : l'en-tête ne peut être masqué que dans la vue Réseau.
-  const isNetworkView = mode === 'network' && !activeVersion;
-  const showHeader = !(isNetworkView && isHeaderHidden);
+  useEffect(() => {
+    void loadSheetData();
+  }, [loadSheetData]);
 
-  if (isLoading) {
+  useDataChanged((source) => {
+    if (source === 'sheet-page') return;
+    void refreshSheets();
+    void loadSheetData({ silent: true });
+    offlineBookService
+      .getAll()
+      .then((list) => setBooks(list ?? []))
+      .catch(() => {});
+  });
+
+  const handleSaveDescription = useCallback(
+    async (card: IdeaResponse, newDescription: string): Promise<boolean> => {
+      try {
+        await offlineIdeaService.update(card.id, {
+          ...toUpsert(card),
+          description: newDescription,
+        });
+        setCards((prev) =>
+          prev.map((c) => (c.id === card.id ? { ...c, description: newDescription } : c)),
+        );
+        notifyDataChanged('sheet-page');
+        return true;
+      } catch (err) {
+        console.error('Erreur lors de la sauvegarde :', err);
+        return false;
+      }
+    },
+    [],
+  );
+
+  const handleQuickWriteSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = quickDraft.trim();
+    if (!trimmed || !sheet || savingQuickDraft) return;
+
+    setSavingQuickDraft(true);
+    try {
+      const firstLine = trimmed.split('\n')[0].trim();
+      const autoTitle =
+        firstLine.length > 60
+          ? `${firstLine.slice(0, 57).trim()}…`
+          : firstLine || `Duite ${cards.length + 1}`;
+
+      await offlineIdeaService.create({
+        name: autoTitle,
+        description: formatQuickTextAsHtml(trimmed),
+        categoryId: sheet.categoryId,
+        sheetId: sheet.id,
+        status: cards[0]?.status || 'draft',
+        sortOrder: cards.length,
+        bookId: bookOfSheet(cards),
+      });
+
+      await loadSheetData({ silent: true });
+      setQuickDraft('');
+      notifyDataChanged('sheet-page');
+      toast.success('Note ajoutée à la fiche');
+    } catch (err) {
+      console.error("Erreur lors de l'ajout rapide :", err);
+      toast.error("Impossible d'enregistrer la note.");
+    } finally {
+      setSavingQuickDraft(false);
+    }
+  };
+
+  const handleAddCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCardName.trim() || !sheet || creatingCard) return;
+    setCreatingCard(true);
+
+    try {
+      await offlineIdeaService.create({
+        name: newCardName.trim(),
+        description: '',
+        categoryId: sheet.categoryId,
+        sheetId: sheet.id,
+        status: cards[0]?.status || 'draft',
+        sortOrder: cards.length,
+        bookId: bookOfSheet(cards),
+      });
+      await loadSheetData({ silent: true });
+      setNewCardName('');
+      setShowAddCard(false);
+      notifyDataChanged('sheet-page');
+      toast.success('Duite ajoutée à la trame');
+    } catch (err) {
+      console.error("Erreur lors de l'ajout de la duite :", err);
+      toast.error("Impossible d'ajouter la duite.");
+    } finally {
+      setCreatingCard(false);
+    }
+  };
+
+  const handleMoveCard = async (index: number, delta: -1 | 1) => {
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= cards.length) return;
+
+    const reordered = [...cards];
+    [reordered[index], reordered[targetIndex]] = [reordered[targetIndex], reordered[index]];
+
+    const updated = reordered.map((c, idx) => ({ ...c, sortOrder: idx }));
+    setCards(updated);
+
+    try {
+      for (const c of updated) {
+        await offlineIdeaService.update(c.id, {
+          ...toUpsert(c),
+          sortOrder: c.sortOrder,
+        });
+      }
+      notifyDataChanged('sheet-page');
+    } catch (err) {
+      console.error('Erreur lors du réordonnancement :', err);
+      toast.error('Impossible de réordonner les duites.');
+      await loadSheetData();
+    }
+  };
+
+  const handleDeleteCard = async (card: IdeaResponse) => {
+    try {
+      await offlineIdeaService.remove(card.id);
+      setCards((prev) => prev.filter((c) => c.id !== card.id));
+      notifyDataChanged('sheet-page');
+      toast.success('Duite retirée');
+    } catch (err) {
+      console.error('Erreur lors de la suppression :', err);
+      toast.error('Impossible de supprimer la duite.');
+    }
+  };
+
+  const handleDetectMentions = async () => {
+    if (!sheet || detectingMentions) return;
+    setDetectingMentions(true);
+
+    try {
+      const { matches, cardUpdates } = detectSheetMentions(sheet, cards, sheets, mentionScope);
+
+      if (matches.length === 0) {
+        toast.info('Aucune mention de fiche détectée dans les duites.');
+        return;
+      }
+
+      const summary = matches
+        .map((m) => `@${m.sheet.name} (${m.count} ${m.count > 1 ? 'fois' : 'fois'})`)
+        .join(', ');
+
+      const confirmed = await confirm({
+        title: 'Convertir en mentions @ ?',
+        message: `Mentions détectées : ${summary}. Voulez-vous les convertir en liens cliquables ?`,
+        confirmLabel: 'Convertir',
+        tone: 'default',
+      });
+
+      if (!confirmed) return;
+
+      for (const update of cardUpdates) {
+        const card = cards.find((c) => c.id === update.cardId);
+        if (!card) continue;
+
+        await offlineIdeaService.update(card.id, {
+          ...toUpsert(card),
+          description: update.html,
+        });
+
+        const activeEditor = editorsRef.current.get(card.id);
+        if (activeEditor && activeEditor.getHTML() !== update.html) {
+          activeEditor.commands.setContent(update.html, { emitUpdate: false });
+        }
+      }
+
+      setCards((prev) =>
+        prev.map((c) => {
+          const upd = cardUpdates.find((u) => u.cardId === c.id);
+          return upd ? { ...c, description: upd.html } : c;
+        }),
+      );
+
+      notifyDataChanged('sheet-page');
+      toast.success('Mentions @ tissées dans les duites');
+    } catch (err) {
+      console.error('Erreur lors de la détection des mentions :', err);
+      toast.error('Impossible de détecter les mentions.');
+    } finally {
+      setDetectingMentions(false);
+    }
+  };
+
+  const handleCreateVersion = async () => {
+    if (!sheet || savingVersion) return;
+    setSavingVersion(true);
+    try {
+      await offlineSheetVersionService.createFromSheet({ id: sheet.id, name: sheet.name }, cards);
+      notifyDataChanged('sheet-page');
+      toast.success('Version de la fiche enregistrée');
+    } catch (err) {
+      console.error('Erreur lors de la création de la version :', err);
+      toast.error('Impossible d’enregistrer une version.');
+    } finally {
+      setSavingVersion(false);
+    }
+  };
+
+  const handleRestoreVersion = async () => {
+    if (!sheet || !versionToInspect || restoringVersion) return;
+    setRestoringVersion(true);
+    try {
+      const snapshotCards = [...(versionToInspect.cards ?? [])].sort(
+        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+      );
+      const fallbackBookId = bookOfSheet(cards);
+      const fallbackStatus = cards[0]?.status || 'draft';
+
+      if (snapshotCards.length > 0) {
+        for (let i = 0; i < snapshotCards.length; i++) {
+          const snap = snapshotCards[i];
+          const existing = cards[i];
+
+          if (existing) {
+            await offlineIdeaService.update(existing.id, {
+              ...toUpsert(existing),
+              name: snap.name,
+              description: snap.description ?? '',
+              status: snap.status ?? existing.status,
+              sortOrder: snap.sortOrder ?? i,
+              bookId: snap.bookId ?? existing.bookId ?? null,
+              categoryId: snap.categoryId ?? existing.categoryId,
+            });
+          } else {
+            await offlineIdeaService.create({
+              name: snap.name,
+              description: snap.description ?? '',
+              categoryId: snap.categoryId ?? sheet.categoryId,
+              sheetId: sheet.id,
+              status: snap.status ?? fallbackStatus,
+              sortOrder: snap.sortOrder ?? i,
+              bookId: snap.bookId ?? fallbackBookId,
+            });
+          }
+        }
+
+        if (cards.length > snapshotCards.length) {
+          for (let i = snapshotCards.length; i < cards.length; i++) {
+            await offlineIdeaService.remove(cards[i].id);
+          }
+        }
+      }
+
+      if (versionToInspect.name && versionToInspect.name.trim() !== sheet.name) {
+        await offlineSheetService.update(sheet.id, {
+          name: versionToInspect.name.trim(),
+          categoryId: sheet.categoryId,
+        });
+        await refreshSheets();
+      }
+
+      await loadSheetData();
+      setVersionToInspect(null);
+      setViewMode('cards');
+      notifyDataChanged('sheet-page');
+      toast.success(`Version v${versionToInspect.versionNumber} restaurée`);
+    } catch (err) {
+      console.error('Erreur lors de la restauration de la version :', err);
+      toast.error('Impossible de restaurer cette version.');
+    } finally {
+      setRestoringVersion(false);
+    }
+  };
+
+  if (loading || sheetsLoading) {
     return (
-      <div className="flex min-h-[calc(100dvh-var(--nav-top,0px))] items-center justify-center bg-[#1c1411] font-serif text-amber-200/60">
-        Ouverture de la fiche...
+      <div className="flex min-h-screen items-center justify-center bg-[#1c1411]">
+        <p className="animate-pulse font-serif text-lg italic text-amber-200/60">
+          Chargement de la fiche…
+        </p>
       </div>
     );
   }
 
-  if (error || !sheet) return null;
+  if (!sheet) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#1c1411] p-6 text-center text-[#fcf9f2]">
+        <h2 className="font-serif text-2xl font-bold text-amber-100">Fiche introuvable</h2>
+        <p className="font-sans text-sm text-amber-200/60">
+          Cette fiche n’existe pas ou a été supprimée.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/ideas')}
+          className="cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-4 py-2 font-sans text-sm font-medium text-amber-50 hover:bg-amber-600"
+        >
+          Retour aux idées
+        </button>
+      </div>
+    );
+  }
 
-  const versionsPath = `/ideas/fiches/${sheet.id}/versions`;
-
-  const buildReviewPreview = () => {
-    const nextCards = diffGroups.groups.flatMap((group) => {
-      if (group.type === 'equal') return [group.currentBlock.card];
-      const keepCurrent = reviewDecisions[group.id] !== false;
-      return (keepCurrent ? group.currentBlocks : group.oldBlocks).map((block) => block.card);
-    });
-    setReviewPreviewCards(nextCards.map((card, sortOrder) => ({ ...card, sortOrder })));
-    setIsReviewPreview(true);
-  };
-
-  const handleApplyReview = async () => {
-    if (!sheet || !isReviewPreview || isApplyingReview) return;
-    const currentSheet = sheet;
-    setIsApplyingReview(true);
-    setFeedback('');
-    try {
-      const currentById = new Map(cards.map((card) => [card.id, card]));
-      const currentBookId = bookOfSheet(cards);
-      const targetById = new Map(reviewPreviewCards.map((card) => [card.id, card]));
-
-      for (const [sortOrder, targetCard] of reviewPreviewCards.entries()) {
-        const payload = {
-          ...toUpsert(targetCard),
-          sortOrder,
-          categoryId: currentSheet.categoryId,
-          bookId: currentBookId,
-        };
-        if (currentById.has(targetCard.id)) {
-          await offlineIdeaService.update(targetCard.id, payload);
-        } else {
-          await offlineIdeaService.create({
-            ...payload,
-            sheetId: currentSheet.id,
-          });
-        }
-      }
-
-      for (const currentCard of cards) {
-        if (!targetById.has(currentCard.id)) {
-          await offlineIdeaService.remove(currentCard.id);
-        }
-      }
-
-      await reload();
-      notifyDataChanged('sheet-page');
-      setActiveVersion(null);
-      setIsReviewPreview(false);
-      setReviewPreviewCards([]);
-      setReviewDecisions({});
-      setHideIdenticalLines(false);
-      flash('Modifications enregistrées et appliquées à la fiche.');
-    } catch (error) {
-      console.error('Erreur validation diff fiche :', error);
-      flash('Erreur lors de l’enregistrement. Certaines opérations ont peut-être déjà été effectuées ; recharge la fiche avant de réessayer.');
-    } finally {
-      setIsApplyingReview(false);
-    }
-  };
-
-  const menuItems: ActionMenuItem[] = [
-    { key: 'config', label: 'Configuration globale de la fiche', icon: IconSettings, onSelect: () => setIsConfigOpen(true) },
-    { key: 'save-version', label: 'Enregistrer une version', icon: IconSave, onSelect: () => void saveVersion() },
-    { key: 'versions', label: 'Historique des versions', icon: IconHistory, onSelect: () => navigate(versionsPath) },
-    { key: 'attach', label: 'Ajouter des notes existantes', icon: IconAttach, separatorBefore: true, onSelect: () => setIsAttachOpen(true) },
-    { key: 'print', label: 'Imprimer / PDF', icon: IconPrint, onSelect: () => { setMode('document'); setTimeout(() => window.print(), 100); } },
-    { key: 'json', label: 'Exporter en JSON', icon: IconFile, separatorBefore: true, onSelect: () => exportSheetToJson(sheet, category, cards) },
-    { key: 'md', label: 'Exporter en Markdown', icon: IconFile, onSelect: () => exportSheetToMarkdownFile(sheet, category, cards) },
-    { key: 'copy', label: 'Copier le Markdown', icon: IconCopy, onSelect: () => void copyMarkdown() },
-    { key: 'delete', label: 'Supprimer la fiche', icon: IconDelete, danger: true, separatorBefore: true, onSelect: () => void deleteSheet() },
-  ];
-
-  const primaryActionKeys = ['config', 'save-version', 'versions', 'attach'];
-  const desktopMenuItems = menuItems
-    .filter((item) => !primaryActionKeys.includes(item.key))
-    .map((item, index) => (index === 0 ? { ...item, separatorBefore: false } : item));
-
-  const copyMarkdown = async () => {
-    const parts = [`# ${sheet.name}`, category ? `*${category.name}*` : ''];
-    for (const card of cards) {
-      const description = htmlToMarkdown(card.description ?? '');
-      if (description) parts.push(`## ${card.name}\n\n${description}`);
-    }
-    try {
-      await navigator.clipboard.writeText(parts.filter(Boolean).join('\n\n'));
-      flash('Fiche copiée en Markdown.');
-    } catch {
-      flash('Copie impossible.');
-    }
-  };
+  const accent = category?.color || '#d97706';
+  const sheetAvatar = images[String(sheet.id)] ?? (sheet as { imageUrl?: string }).imageUrl;
 
   return (
-    <div className={`relative flex min-h-[calc(100dvh-var(--nav-top,0px))] flex-1 items-start bg-[#1c1411] font-serif text-[#fcf9f2] print:bg-white ${isNetworkView ? 'h-[calc(100dvh-var(--nav-top,0px))] overflow-hidden' : ''}`}>
-      {/* L'explorateur est commun à toute l'application : la fiche lui dit seulement quoi faire sur place. */}
-      <ExplorerBridge
-        section="sheets"
-        value={{
-          currentSheetId: sheet.id,
-          onSelectSheetVersion: (version) => {
-            if (version.sheetId !== sheet.id) {
-              navigate(`/ideas/fiches/${version.sheetId}`, { state: { version } });
-              return;
-            }
-            setActiveVersion(version);
-            setViewMode('diff');
-            setHideIdenticalLines(false);
-            setReviewDecisions({});
-            setIsReviewPreview(false);
-          },
-        }}
-      />
-
-      <div className="flex min-h-[calc(100dvh-var(--nav-top,0px))] min-w-0 flex-1 flex-col self-stretch">
-        {showHeader && (
-        <header className="shrink-0 border-b border-amber-900/40 bg-neutral-950/80 px-4 py-4 sm:px-6 print:hidden">
-          <div className="mx-auto flex max-w-4xl flex-col gap-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+    <div
+      className={`flex bg-[#1c1411] text-[#fcf9f2] ${
+        viewMode === 'network' && isNetworkImmersive ? 'h-dvh overflow-hidden' : 'min-h-screen'
+      }`}
+    >
+      <div className="flex min-w-0 flex-1 flex-col">
+        {!(viewMode === 'network' && isNetworkImmersive) && (
+          <header className="sticky top-(--nav-top,0px) z-30 border-b border-amber-900/30 bg-[#1c1411]/95 px-4 py-3 backdrop-blur-md sm:px-6 print:hidden">
+            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                 <button
-                  onClick={() => {
-                    if (activeVersion) {
-                      setActiveVersion(null);
-                      setIsReviewPreview(false);
-                    } else {
-                      navigate('/ideas');
-                    }
-                  }}
-                  className="touch-target flex cursor-pointer items-center gap-1 font-sans text-sm text-amber-200/60 transition-colors hover:text-amber-100"
+                  type="button"
+                  onClick={() => navigate('/ideas')}
+                  className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-2 font-sans text-xs font-medium text-amber-200 transition hover:bg-neutral-800"
                 >
-                  <IconBack className="size-4" aria-hidden="true" />
-                  {activeVersion ? 'Fiche actuelle' : 'Carnet'}
+                  <IconArrowLeft className="size-4" />
+                  <span className="hidden sm:inline">Toile</span>
                 </button>
-              </div>
 
-              <div className="flex items-center gap-2">
-                {!isExplorerOpen && (
-                  <button
-                    onClick={() => setIsExplorerOpen(true)}
-                    title="Ouvrir l'explorateur"
-                    aria-expanded={isExplorerOpen}
-                    className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-neutral-900 border border-amber-900/40 text-amber-200/70 transition-colors hover:bg-amber-900/20 hover:text-amber-100 touch-target shadow-md"
-                  >
-                    <IconMenu className="size-5" aria-hidden="true" />
-                  </button>
-                )}
                 <button
-                  onClick={() => setIsConfigOpen(true)}
-                  className="touch-target flex items-center gap-1.5 rounded-xl border border-amber-800/50 bg-amber-950/40 px-3 py-2 font-sans text-xs text-amber-200 hover:bg-amber-900/50 transition cursor-pointer"
+                  type="button"
+                  onClick={() => setIsExplorerOpen(!isExplorerOpen)}
+                  className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-2 font-sans text-xs font-medium text-amber-200 transition hover:bg-neutral-800"
                 >
-                  <IconSettings className="size-4" />
-                  <span className="hidden sm:inline">Configuration</span>
+                  <IconBooks className="size-4" />
+                  <span className="hidden sm:inline">Métier</span>
                 </button>
-                <div className="hidden items-center gap-2 lg:flex">
-                  <button
-                    type="button"
-                    onClick={() => void saveVersion()}
-                    title="Enregistrer une version"
-                    aria-label="Enregistrer une version"
-                    className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-600 bg-amber-700 px-3 py-2 font-sans text-xs text-amber-50 shadow-md transition hover:bg-amber-600"
-                  >
-                    <IconSave className="size-4" aria-hidden="true" />
-                    <span className="hidden xl:inline">Enregistrer une version</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate(versionsPath)}
-                    title="Historique des versions"
-                    aria-label="Historique des versions"
-                    className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-800/50 bg-amber-950/40 px-3 py-2 font-sans text-xs text-amber-200 transition hover:bg-amber-900/50"
-                  >
-                    <IconHistory className="size-4" aria-hidden="true" />
-                    <span className="hidden xl:inline">Historique</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsAttachOpen(true)}
-                    title="Ajouter des notes existantes"
-                    aria-label="Ajouter des notes existantes"
-                    className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-800/50 bg-amber-950/40 px-3 py-2 font-sans text-xs text-amber-200 transition hover:bg-amber-900/50"
-                  >
-                    <IconAttach className="size-4" aria-hidden="true" />
-                    <span className="hidden xl:inline">Notes</span>
-                  </button>
-                  <ActionMenu label="Autres actions de la fiche" items={desktopMenuItems} />
-                </div>
-                <ActionMenu className="lg:hidden" label="Actions de la fiche" items={menuItems} />
-              </div>
-            </div>
 
-            <div className="min-w-0">
-              {category && (
-                <p className="mb-1 flex items-center gap-2 font-sans text-xs uppercase tracking-[0.2em] text-amber-200/60">
-                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: category.color }} />
-                  {category.name} {activeVersion ? `(v${activeVersion.versionNumber})` : ''}
-                </p>
-              )}
-
-              {isRenaming ? (
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void saveName();
-                  }}
-                  className="flex flex-col gap-2 sm:flex-row"
-                >
-                  <input
-                    value={draftName}
-                    autoFocus
-                    onChange={(event) => setDraftName(event.target.value)}
-                    className="min-w-0 flex-1 rounded-xl border border-amber-900/40 bg-neutral-900 px-4 py-2 text-2xl font-bold text-amber-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
-                  <div className="grid grid-cols-2 gap-2 sm:flex">
-                    <button type="submit" className={`${toolbarBtn} border-amber-600 bg-amber-700 text-amber-50 hover:bg-amber-600`}>
-                      Enregistrer
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsRenaming(false)}
-                      className={`${toolbarBtn} border-amber-900/30 bg-neutral-900 text-amber-200 hover:bg-neutral-800`}
-                    >
-                      Annuler
-                    </button>
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {sheetAvatar && (
+                    <img
+                      src={sheetAvatar}
+                      alt=""
+                      className="size-9 shrink-0 rounded-full border-2 object-cover"
+                      style={{ borderColor: accent }}
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <h1 className="truncate font-serif text-lg font-bold text-amber-100 sm:text-xl">
+                      {sheet.name}
+                    </h1>
+                    {category && (
+                      <span
+                        className="mt-0.5 inline-block rounded-full border px-2.5 py-0.5 font-sans text-[11px] font-medium"
+                        style={{
+                          borderColor: category.color,
+                          color: category.color,
+                        }}
+                      >
+                        Fil · {category.name}
+                      </span>
+                    )}
                   </div>
-                </form>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <h1 className="min-w-0 truncate text-3xl font-bold text-amber-100 sm:text-4xl">{sheet.name}</h1>
-                  {!activeVersion && (
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2 font-sans">
+                <div className="flex rounded-xl border border-amber-900/40 bg-neutral-900 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('cards')}
+                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      viewMode === 'cards'
+                        ? 'bg-amber-700 text-amber-50 shadow-sm'
+                        : 'text-amber-200/70 hover:text-amber-100'
+                    }`}
+                  >
+                    Duite
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('document')}
+                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      viewMode === 'document'
+                        ? 'bg-amber-700 text-amber-50 shadow-sm'
+                        : 'text-amber-200/70 hover:text-amber-100'
+                    }`}
+                  >
+                    Étoffe
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('network')}
+                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      viewMode === 'network'
+                        ? 'bg-amber-700 text-amber-50 shadow-sm'
+                        : 'text-amber-200/70 hover:text-amber-100'
+                    }`}
+                  >
+                    Réseau
+                  </button>
+                </div>
+
+                {viewMode === 'cards' && (
+                  <>
                     <button
                       type="button"
                       onClick={() => {
-                        setDraftName(sheet.name);
-                        setIsRenaming(true);
+                        setIsAttachNotesOpen(false);
+                        setIsConfigOpen((v) => !v);
                       }}
-                      aria-label="Renommer la fiche"
-                      title="Renommer la fiche"
-                      className="touch-target inline-flex min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-amber-200/50 transition hover:text-amber-100"
+                      className={`touch-target hidden cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition md:inline-flex ${
+                        isConfigOpen
+                          ? 'border-amber-500 bg-amber-700 text-amber-50'
+                          : 'border-amber-900/40 bg-neutral-900 text-amber-200 hover:bg-neutral-800'
+                      }`}
                     >
-                      <IconEdit className="size-4" aria-hidden="true" />
+                      <IconEdit className="size-3.5" />
+                      <span>Réglages</span>
                     </button>
-                  )}
-                  {activeVersion && (
+
                     <button
                       type="button"
-                      onClick={() => { setActiveVersion(null); setIsReviewPreview(false); }}
-                      aria-label="Fermer la comparaison"
-                      className="touch-target inline-flex min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-neutral-900 text-amber-200 hover:bg-neutral-800"
+                      onClick={() => {
+                        setIsConfigOpen(false);
+                        setIsAttachNotesOpen((v) => !v);
+                      }}
+                      className={`touch-target hidden cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition md:inline-flex ${
+                        isAttachNotesOpen
+                          ? 'border-amber-500 bg-amber-700 text-amber-50'
+                          : 'border-amber-900/40 bg-neutral-900 text-amber-200 hover:bg-neutral-800'
+                      }`}
                     >
-                      <IconClose className="size-5" aria-hidden="true" />
+                      <IconBooks className="size-3.5" />
+                      <span>Notes libres</span>
                     </button>
-                  )}
-                </div>
-              )}
 
-              <p className="mt-1 font-sans text-sm text-amber-200/50">
-                {cards.length} {cards.length > 1 ? 'cartes' : 'carte'} · {filled} {filled > 1 ? 'remplies' : 'remplie'}
-              </p>
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDetectMentions()}
+                      disabled={detectingMentions}
+                      className="touch-target hidden cursor-pointer items-center gap-1.5 rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-2 text-xs font-medium text-amber-200 transition hover:bg-neutral-800 disabled:opacity-50 md:inline-flex"
+                    >
+                      <IconSearch className="size-3.5" />
+                      <span>{detectingMentions ? 'Détection…' : 'Détecter @'}</span>
+                    </button>
 
-            {activeVersion && (
-              <div className="grid grid-cols-2 gap-1 rounded-xl border border-amber-900/30 bg-neutral-950/50 p-1 font-sans sm:w-96">
-                {(['diff', 'edit'] as const).map((value) => (
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateVersion()}
+                      disabled={savingVersion}
+                      className="touch-target hidden cursor-pointer items-center gap-1.5 rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-2 text-xs font-medium text-amber-200 transition hover:bg-neutral-800 disabled:opacity-50 md:inline-flex"
+                    >
+                      <IconHistory className="size-3.5" />
+                      <span>{savingVersion ? 'Sauvegarde…' : 'Versionner'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsConfigOpen(false);
+                        setIsAttachNotesOpen(false);
+                        setShowAddCard((v) => !v);
+                      }}
+                      className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-600 bg-amber-700 px-3.5 py-2 text-xs font-semibold text-amber-50 shadow-md transition hover:bg-amber-600"
+                    >
+                      <IconAdd className="size-4" />
+                      <span className="hidden sm:inline">Duite</span>
+                    </button>
+
+                    <ActionMenu
+                      className="md:hidden"
+                      label="Actions de la fiche"
+                      items={[
+                        {
+                          key: 'config',
+                          label: 'Réglages',
+                          icon: IconEdit,
+                          onSelect: () => {
+                            setIsAttachNotesOpen(false);
+                            setIsConfigOpen((v) => !v);
+                          },
+                        },
+                        {
+                          key: 'attach',
+                          label: 'Notes libres',
+                          icon: IconBooks,
+                          onSelect: () => {
+                            setIsConfigOpen(false);
+                            setIsAttachNotesOpen((v) => !v);
+                          },
+                        },
+                        {
+                          key: 'detect',
+                          label: detectingMentions ? 'Détection…' : 'Détecter @',
+                          icon: IconSearch,
+                          disabled: detectingMentions,
+                          onSelect: () => void handleDetectMentions(),
+                        },
+                        {
+                          key: 'version',
+                          label: savingVersion ? 'Sauvegarde…' : 'Versionner',
+                          icon: IconHistory,
+                          disabled: savingVersion,
+                          onSelect: () => void handleCreateVersion(),
+                        },
+                      ]}
+                    />
+                  </>
+                )}
+
+                {viewMode === 'document' && (
                   <button
-                    key={value}
                     type="button"
-                    onClick={() => setViewMode(value)}
-                    aria-pressed={viewMode === value}
-                    className={`touch-target cursor-pointer rounded-lg px-3 py-2 text-sm font-medium transition ${
-                      viewMode === value ? 'bg-amber-700 text-amber-50 shadow-sm' : 'text-amber-200/70 hover:text-amber-100'
-                    }`}
+                    onClick={() => window.print()}
+                    className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-600 bg-amber-700 px-3.5 py-2 text-xs font-semibold text-amber-50 shadow-md transition hover:bg-amber-600"
                   >
-                    {value === 'diff' ? (
-                      'Vue Diff'
-                    ) : (
-                      <>
-                        <span className="sm:hidden">Modifier</span>
-                        <span className="hidden sm:inline">Modifier cette version</span>
-                      </>
-                    )}
+                    <IconPrint className="size-4" />
+                    <span>Imprimer</span>
                   </button>
-                ))}
+                )}
               </div>
-            )}
-
-            {!activeVersion && (
-              <div className="grid grid-cols-3 gap-1 rounded-xl border border-amber-900/30 bg-neutral-950/50 p-1 font-sans sm:w-96">
-                {(['cards', 'document', 'network'] as const).map((value) => (
-                  <button
-                    key={value}
-                    onClick={() => setMode(value)}
-                    aria-pressed={mode === value}
-                    className={`touch-target cursor-pointer rounded-lg px-4 py-2 text-sm font-medium transition ${
-                      mode === value ? 'bg-amber-700 text-amber-50 shadow-sm' : 'text-amber-200/70 hover:text-amber-100'
-                    }`}
-                  >
-                    {value === 'cards' ? 'Cartes' : value === 'document' ? 'Fiche' : 'Réseau'}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </header>
+            </div>
+          </header>
         )}
 
-        {!activeVersion && mode === 'network' ? (
-          <main className={`flex min-h-0 flex-1 flex-col ${showHeader ? 'border-t border-amber-900/20' : ''}`}>
+        <main
+          onClick={() => {
+            if (isExplorerOpen && window.innerWidth < 768) {
+              setIsExplorerOpen(false);
+            }
+          }}
+          className={
+            viewMode === 'network'
+              ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+              : 'mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6 sm:py-8 print:max-w-none print:px-0 print:py-0'
+          }
+        >
+          {versionToInspect && (
+            <section
+              aria-label={`Aperçu de la version ${versionToInspect.versionNumber}`}
+              className="mb-6 rounded-r-2xl rounded-l-md border border-amber-700/45 border-l-4 bg-neutral-950/95 p-5 shadow-xl"
+              style={{ borderLeftColor: accent }}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-900/30 pb-3">
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-amber-400">
+                    Archive · Version v{versionToInspect.versionNumber}
+                  </p>
+                  <h2 className="font-serif text-xl font-bold text-amber-100">
+                    {versionToInspect.name}
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2 font-sans">
+                  <button
+                    type="button"
+                    onClick={() => setVersionToInspect(null)}
+                    className="cursor-pointer rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-1.5 text-xs text-amber-200 hover:bg-neutral-800"
+                  >
+                    Fermer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestoreVersion()}
+                    disabled={restoringVersion}
+                    className="cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-amber-50 hover:bg-amber-600 disabled:opacity-50"
+                  >
+                    {restoringVersion ? 'Restauration…' : 'Restaurer cette version'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                {(versionToInspect.cards ?? []).map((item, idx) => (
+                  <div
+                    key={`${item.name}-${idx}`}
+                    className="rounded-xl border border-amber-900/25 bg-neutral-900/75 p-3.5"
+                  >
+                    <h3 className="font-serif text-sm font-bold text-amber-200">{item.name}</h3>
+                    <p className="mt-1 whitespace-pre-wrap font-serif text-xs leading-relaxed text-amber-200/75">
+                      {htmlToText(item.description || '') || '—'}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {viewMode === 'network' ? (
             <SheetNetwork
               currentSheetId={sheet.id}
-              bookId={bookOfSheet(cards) ?? undefined}
               onOpenSheet={(targetId) => navigate(`/ideas/fiches/${targetId}`)}
-              isImmersive={isHeaderHidden}
-              onToggleImmersive={toggleHeader}
+              isImmersive={isNetworkImmersive}
+              onToggleImmersive={() => setIsNetworkImmersive((v) => !v)}
             />
-          </main>
-        ) : activeVersion && viewMode === 'diff' && !isReviewPreview ? (
-          <DiffView
-            rows={diffGroups.rows}
-            changeIds={changeGroups.map((group) => group.id)}
-            decisions={reviewDecisions}
-            onDecide={(id, accepted) => setReviewDecisions((current) => ({ ...current, [id]: accepted }))}
-            hideIdentical={hideIdenticalLines}
-            onHideIdenticalChange={setHideIdenticalLines}
-            onPreview={buildReviewPreview}
-            oldLabel={`v${activeVersion.versionNumber}${activeVersion.name ? ` - ${activeVersion.name}` : ''}`}
-            currentLabel="Fiche actuelle"
-          />
-        ) : (
-          <main className="mx-auto max-w-4xl space-y-4 px-4 py-6 sm:px-6 sm:py-8 print:max-w-none print:p-0 w-full">
-            {feedback && (
-              <div role="status" className="rounded-xl border border-emerald-900/30 bg-emerald-950/30 px-4 py-3 font-sans text-sm text-emerald-300 print:hidden">
-                {feedback}
-              </div>
-            )}
-
-            {isReviewPreview ? (
-              <div className="space-y-4">
-                <div className="mb-4 rounded-lg border border-emerald-700/50 bg-emerald-950/30 p-3 font-sans text-sm text-emerald-200">Aperçu uniquement : la fiche n'est pas encore modifiée.</div>
-                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                  <button type="button" onClick={() => setIsReviewPreview(false)} className="touch-target w-full cursor-pointer rounded-xl border border-amber-900/40 px-4 py-2.5 font-sans text-sm text-amber-200 hover:bg-amber-900/20 sm:w-auto">Revenir aux changements</button>
-                  <button type="button" onClick={handleApplyReview} disabled={isApplyingReview} className="touch-target w-full cursor-pointer rounded-xl bg-emerald-700 px-4 py-2.5 font-sans text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50 sm:w-auto">{isApplyingReview ? 'Validation…' : 'Confirmer et appliquer'}</button>
+          ) : viewMode === 'document' ? (
+            <SheetDocument sheet={sheet} category={category} cards={cards} />
+          ) : (
+            <div className="space-y-4">
+              <form
+                onSubmit={handleQuickWriteSubmit}
+                className="rounded-r-2xl rounded-l-md border border-amber-900/35 border-l-4 bg-neutral-950/75 p-3.5 font-sans shadow-lg"
+                style={{ borderLeftColor: accent }}
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-300/60">
+                    Écriture rapide sur « {sheet.name} »
+                  </span>
+                  <span className="hidden text-[11px] text-amber-200/40 sm:inline">
+                    Ctrl/Cmd + Entrée pour ajouter
+                  </span>
                 </div>
-                {reviewPreviewCards.map((card, index) => (
+                <textarea
+                  rows={2}
+                  value={quickDraft}
+                  onChange={(e) => setQuickDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleQuickWriteSubmit();
+                    }
+                  }}
+                  placeholder="Écrire directement une idée, une scène ou une remarque sur cette fiche…"
+                  className="w-full resize-y rounded-xl border border-amber-900/35 bg-neutral-900/90 px-3.5 py-2 font-serif text-sm leading-relaxed text-amber-100 placeholder:text-amber-200/35 focus:border-amber-500 focus:outline-none"
+                />
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsConfigOpen(false);
+                      setIsAttachNotesOpen(false);
+                      setShowAddCard(true);
+                    }}
+                    className="cursor-pointer text-xs text-amber-300/75 underline decoration-amber-700/60 underline-offset-4 hover:text-amber-200"
+                  >
+                    Duite avec titre personnalisé
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!quickDraft.trim() || savingQuickDraft}
+                    className="touch-target cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-amber-50 transition hover:bg-amber-600 disabled:opacity-45"
+                  >
+                    {savingQuickDraft ? 'Ajout…' : 'Ajouter à la fiche'}
+                  </button>
+                </div>
+              </form>
+
+              {isConfigOpen && (
+                <SheetConfigPanel
+                  sheet={sheet}
+                  cards={cards}
+                  onClose={() => setIsConfigOpen(false)}
+                  onSuccess={async () => {
+                    await Promise.all([refreshSheets(), loadSheetData({ silent: true })]);
+                  }}
+                />
+              )}
+
+              {isAttachNotesOpen && (
+                <AttachNotesPanel
+                  sheet={sheet}
+                  cards={cards}
+                  onClose={() => setIsAttachNotesOpen(false)}
+                  onAttached={async () => {
+                    await loadSheetData({ silent: true });
+                    notifyDataChanged('sheet-page');
+                  }}
+                />
+              )}
+
+              {showAddCard && (
+                <form
+                  onSubmit={handleAddCard}
+                  className="rounded-r-2xl rounded-l-md border border-amber-800/35 border-l-4 bg-neutral-950/90 p-4 font-sans shadow-xl"
+                  style={{ borderLeftColor: accent }}
+                >
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-amber-300/60">
+                      Ajouter une duite à la trame
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddCard(false);
+                        setNewCardName('');
+                      }}
+                      aria-label="Fermer l'ajout de duite"
+                      className="cursor-pointer rounded-lg p-1 text-amber-200/60 hover:bg-neutral-900 hover:text-amber-100"
+                    >
+                      <IconClose className="size-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-col gap-2.5 sm:flex-row">
+                    <input
+                      type="text"
+                      value={newCardName}
+                      autoFocus
+                      onChange={(e) => setNewCardName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setShowAddCard(false);
+                          setNewCardName('');
+                        }
+                      }}
+                      placeholder="Titre de la duite (ex: Motif, Alliances, Lieu d'ancrage…)"
+                      className="min-w-0 flex-1 rounded-xl border border-amber-900/40 bg-neutral-900 px-3.5 py-2 font-serif text-sm text-amber-100 placeholder:text-amber-200/35 focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newCardName.trim() || creatingCard}
+                      className="touch-target cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-4 py-2 text-xs font-semibold text-amber-50 transition hover:bg-amber-600 disabled:opacity-45"
+                    >
+                      {creatingCard ? 'Ajout…' : 'Tisser'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {cards.length === 0 ? (
+                <div
+                  className="rounded-r-2xl rounded-l-md border border-dashed border-amber-900/35 border-l-4 bg-neutral-950/60 py-14 text-center"
+                  style={{ borderLeftColor: accent }}
+                >
+                  <p className="font-serif text-amber-200/60">
+                    Aucune duite tissée sur cette fiche pour l’instant.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCard(true)}
+                    className="mt-4 cursor-pointer rounded-xl border border-amber-600 bg-amber-700 px-4 py-2 font-sans text-xs font-semibold text-amber-50 hover:bg-amber-600"
+                  >
+                    + Ajouter une première duite
+                  </button>
+                </div>
+              ) : (
+                cards.map((card, index) => (
                   <SheetCardItem
                     key={card.id}
                     card={card}
                     index={index}
-                    total={reviewPreviewCards.length}
-                    onMove={() => {}}
-                    onDelete={() => {}}
-                    onSaveDescription={async () => false}
-                    onEditorChange={() => {}}
-                    onCardUpdated={async () => {}}
+                    total={cards.length}
+                    accentColor={accent}
+                    onMove={handleMoveCard}
+                    onDelete={handleDeleteCard}
+                    onSaveDescription={handleSaveDescription}
+                    onEditorChange={setCardEditor}
+                    onCardUpdated={() => void loadSheetData({ silent: true })}
                     mentionScope={mentionScope}
                   />
-                ))}
-              </div>
-            ) : (
-              <>
-                {mode === 'cards' && cards.length > 0 && !activeVersion && (
-                  <div className="flex gap-2 print:hidden">
-                    <button
-                      onClick={openCreateCard}
-                      className={`${toolbarBtn} flex flex-1 items-center justify-center gap-1.5 border-amber-600 bg-amber-700 font-sans text-amber-50 shadow-md hover:bg-amber-600 sm:flex-none`}
-                    >
-                      <IconAdd className="size-4" aria-hidden="true" />
-                      Ajouter une caractéristique
-                    </button>
-
-                    <button
-                      onClick={openDetection}
-                      disabled={mentionableSheets.length === 0}
-                      title="Repérer les noms de fiches dans toutes les cartes"
-                      aria-label="Détecter les fiches dans toutes les cartes"
-                      className={`${toolbarBtn} flex shrink-0 items-center justify-center gap-1.5 border-amber-800/50 bg-amber-950/40 font-sans text-amber-200 hover:bg-amber-900/50 disabled:cursor-not-allowed disabled:opacity-40`}
-                    >
-                      <span aria-hidden="true">✦</span>
-                      <span className="hidden sm:inline">Détecter les fiches</span>
-                    </button>
-                  </div>
-                )}
-
-                {cards.length === 0 ? (
-                  <div className="rounded-3xl border border-dashed border-amber-900/30 bg-neutral-950/40 px-6 py-16 text-center print:hidden">
-                    <p className="mb-4 text-lg text-amber-200/60">Cette fiche n'a pas encore de carte.</p>
-
-                    <button
-                      onClick={openCreateCard}
-                      className={`${toolbarBtn} inline-flex items-center gap-1.5 border-amber-600 bg-amber-700 font-sans text-amber-50 shadow-md hover:bg-amber-600`}
-                    >
-                      <IconAdd className="size-4" aria-hidden="true" />
-                      Ajouter la première caractéristique
-                    </button>
-                  </div>
-                ) : mode === 'cards' ? (
-                  <div className="space-y-4">
-                    {cards.map((card, index) => (
-                      <SheetCardItem
-                        key={card.id}
-                        card={card}
-                        index={index}
-                        total={cards.length}
-                        onMove={(position, delta) => void moveCard(position, delta)}
-                        onDelete={(target) => void deleteCard(target)}
-                        onSaveDescription={saveCardDescription}
-                        onEditorChange={registerEditor}
-                        onCardUpdated={reload}
-                        mentionScope={mentionScope}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <SheetDocument sheet={sheet} category={category} cards={cards} />
-                )}
-              </>
-            )}
-          </main>
-        )}
+                ))
+              )}
+            </div>
+          )}
+        </main>
       </div>
-
-      <SheetConfigModal isOpen={isConfigOpen} onClose={() => setIsConfigOpen(false)} sheet={sheet} cards={cards} onSuccess={() => void reload()} />
-      <AttachNotesModal isOpen={isAttachOpen} sheet={sheet} cards={cards} onClose={() => setIsAttachOpen(false)} onAttached={reload} />
-
-      {detectTargets && (
-        <MentionDetection targets={detectTargets} sheets={mentionableSheets} onClose={() => setDetectTargets(null)} />
-      )}
     </div>
   );
 }

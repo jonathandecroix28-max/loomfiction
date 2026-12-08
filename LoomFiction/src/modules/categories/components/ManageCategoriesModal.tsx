@@ -23,7 +23,11 @@ interface ManageCategoriesModalProps {
 type Draft = { name: string; color: string; template: string };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
-const parseTemplate = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
+const parseTemplate = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
 
 function describeContent(content: CategoryContent): string {
   const parts: string[] = [];
@@ -54,19 +58,12 @@ export function ManageCategoriesModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-
-  const [wasOpen, setWasOpen] = useState(isOpen);
-  if (isOpen !== wasOpen) {
-    setWasOpen(isOpen);
-    if (isOpen) {
-      setEditingId(null);
-      setDeletingId(null);
-      setError('');
-    }
-  }
-
   useEffect(() => {
     if (!isOpen) return;
+    setEditingId(null);
+    setDeletingId(null);
+    setError('');
+
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
@@ -77,11 +74,17 @@ export function ManageCategoriesModal({
   if (!isOpen) return null;
 
   const startEdit = (category: CategoryResponse) => {
-    const template = category.template?.length ? category.template : presetFor(category.name)?.template ?? [];
+    const template = category.template?.length
+      ? category.template
+      : presetFor(category.name)?.template ?? [];
     setDeletingId(null);
     setError('');
     setEditingId(category.id);
-    setDraft({ name: category.name, color: category.color || '#b45309', template: template.join('\n') });
+    setDraft({
+      name: category.name,
+      color: category.color || '#b45309',
+      template: template.join('\n'),
+    });
   };
 
   const saveEdit = async (category: CategoryResponse) => {
@@ -95,7 +98,12 @@ export function ManageCategoriesModal({
     setBusy(true);
     setError('');
     try {
-      await onUpdate(category.id, { name, color: draft.color, template: parseTemplate(draft.template) });
+      await onUpdate(category.id, {
+        name,
+        color: draft.color,
+        template: parseTemplate(draft.template),
+      });
+      await onContentChanged();
       setEditingId(null);
     } catch (err) {
       console.error('Erreur lors de la mise à jour de la catégorie :', err);
@@ -126,7 +134,7 @@ export function ManageCategoriesModal({
       if (mode === 'move') await moveCategoryContent(category.id, moveTo);
       if (mode === 'all') await deleteCategoryContent(category.id);
       await onDelete(category.id);
-      if (mode !== 'plain') await onContentChanged();
+      await onContentChanged();
       setDeletingId(null);
     } catch (err) {
       console.error('Erreur lors de la suppression de la catégorie :', err);
@@ -146,24 +154,41 @@ export function ManageCategoriesModal({
       <div className="w-full max-w-lg rounded-3xl border border-amber-900/40 bg-[#1c1411] p-6 font-sans text-amber-50 shadow-2xl md:p-8">
         <div className="mb-5 flex items-center justify-between border-b border-amber-900/30 pb-3">
           <h2 className="font-serif text-xl font-bold text-amber-100">Gérer les catégories</h2>
-          <button onClick={onClose} aria-label="Fermer" className="cursor-pointer font-serif text-xl text-amber-200/50 hover:text-amber-100">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer"
+            className="cursor-pointer font-serif text-xl text-amber-200/50 hover:text-amber-100"
+          >
             <IconClose className="size-5" aria-hidden="true" />
           </button>
         </div>
 
         <div className="mb-5 rounded-2xl border border-amber-900/20 bg-neutral-900/50 p-4">
-          <CategoryQuickAdd existing={categories} onCreate={onCreate} />
+          <CategoryQuickAdd
+            existing={categories}
+            onCreate={async (data) => {
+              const res = await onCreate(data);
+              await onContentChanged();
+              return res;
+            }}
+          />
         </div>
 
         {error && (
-          <div role="alert" className="mb-4 rounded-xl border border-red-900/40 bg-red-950/30 px-4 py-3 text-sm text-red-200">
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-red-900/40 bg-red-950/30 px-4 py-3 text-sm text-red-200"
+          >
             {error}
           </div>
         )}
 
         <div className="max-h-[50vh] space-y-3 overflow-y-auto pr-1">
           {categories.length === 0 ? (
-            <p className="py-4 text-center font-serif text-xs text-amber-200/40">Aucune catégorie enregistrée.</p>
+            <p className="py-4 text-center font-serif text-xs text-amber-200/40">
+              Aucune catégorie enregistrée.
+            </p>
           ) : (
             categories.map((category) => {
               const others = categories.filter((other) => other.id !== category.id);
@@ -172,17 +197,24 @@ export function ManageCategoriesModal({
                 <div key={category.id} className="rounded-xl border border-amber-900/20 bg-neutral-900/80">
                   <div className="flex items-center justify-between gap-3 px-4 py-3">
                     <div className="flex min-w-0 items-center gap-3">
-                      <span className="h-3.5 w-3.5 shrink-0 rounded-full shadow-sm" style={{ backgroundColor: category.color || '#b45309' }} />
-                      <span className="truncate font-serif text-sm font-medium text-amber-100">{category.name}</span>
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-full shadow-sm"
+                        style={{ backgroundColor: category.color || '#b45309' }}
+                      />
+                      <span className="truncate font-serif text-sm font-medium text-amber-100">
+                        {category.name}
+                      </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <button
+                        type="button"
                         onClick={() => startEdit(category)}
                         className={`${ghostBtn} border-amber-800/40 bg-amber-950/60 text-amber-200 hover:bg-amber-900`}
                       >
                         Éditer
                       </button>
                       <button
+                        type="button"
                         onClick={() => void startDelete(category)}
                         className={`${ghostBtn} border-red-900/30 bg-red-950/50 text-red-300 hover:bg-red-900/80`}
                       >
@@ -274,10 +306,13 @@ export function ManageCategoriesModal({
                               >
                                 <option value={0}>Déplacer vers…</option>
                                 {others.map((other) => (
-                                  <option key={other.id} value={other.id}>{other.name}</option>
+                                  <option key={other.id} value={other.id}>
+                                    {other.name}
+                                  </option>
                                 ))}
                               </select>
                               <button
+                                type="button"
                                 disabled={busy || moveTo === 0}
                                 onClick={() => void runDelete(category, 'move')}
                                 className={`${ghostBtn} border-amber-600 bg-amber-700 py-2 text-amber-50 hover:bg-amber-600`}
@@ -291,6 +326,7 @@ export function ManageCategoriesModal({
 
                       <div className="flex flex-wrap justify-end gap-2">
                         <button
+                          type="button"
                           onClick={() => setDeletingId(null)}
                           className={`${ghostBtn} border-transparent bg-neutral-800 text-amber-200/70 hover:bg-neutral-700`}
                         >
@@ -298,6 +334,7 @@ export function ManageCategoriesModal({
                         </button>
                         {content !== null && (
                           <button
+                            type="button"
                             disabled={busy}
                             onClick={() => void runDelete(category, isEmpty(content) ? 'plain' : 'all')}
                             className={`${ghostBtn} border-red-800/60 bg-red-900/70 text-red-100 hover:bg-red-800`}
