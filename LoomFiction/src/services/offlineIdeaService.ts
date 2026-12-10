@@ -34,7 +34,6 @@ const repo = createOfflineRepository<IdeaResponse, IdeaUpsertRequest>({
   normalize: normalizeIdea,
   arrange: sortNewestFirst,
 
-  // une idée attend que sa catégorie, son livre et sa fiche existent côté serveur
   dependsOnPending: (i) => isTempId(i.categoryId) || isTempId(i.bookId) || isTempId(i.sheetId),
   syncFirst: [
     () => offlineCategoryService.syncToServer(),
@@ -42,14 +41,9 @@ const repo = createOfflineRepository<IdeaResponse, IdeaUpsertRequest>({
     () => offlineSheetService.syncToServer(),
   ],
 
-  // les versions de l'idée temporaire passent sur l'id serveur
   afterReplace: (tx, tempId, server) => remapIdeaId(tx, tempId, server.id),
 
-  // supprimer une idée supprime ses versions locales
-  beforeRemove: async (tx, id) => {
-    const versions = tx.objectStore('ideaVersions');
-    for (const v of await versions.index('by_idea').getAll(id)) await versions.delete(v.id);
-  },
+  
 });
 
 export const offlineIdeaService = {
@@ -59,11 +53,12 @@ export const offlineIdeaService = {
   syncToServer: repo.syncToServer,
 
   async getByBookId(bookId: number): Promise<IdeaResponse[]> {
-    await repo.getAll(); // rafraîchit si possible, sinon on garde le local
+    await repo.getAll();
+    
     return repo.byIndex('by_book', bookId);
   },
 
-  /** Les cartes d'une fiche, dans l'ordre choisi. */
+
   async getBySheetId(sheetId: number): Promise<IdeaResponse[]> {
     await repo.getAll();
     return (await repo.byIndex('by_sheet', sheetId)).sort(bySortOrder);
@@ -92,7 +87,7 @@ export const offlineIdeaService = {
       ...data,
       status: data.status ?? idea.status,
       bookId: data.bookId ?? null,
-      // undefined = inchangé, null = détacher la carte de sa fiche
+
       sheetId: data.sheetId === undefined ? idea.sheetId ?? null : data.sheetId,
       sortOrder: data.sortOrder ?? idea.sortOrder,
       updatedAt: nowIso(),

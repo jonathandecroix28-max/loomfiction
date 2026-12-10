@@ -12,22 +12,17 @@ const repo = createOfflineRepository<SheetResponse, SheetUpsertRequest>({
   toPayload: ({ name, categoryId }) => ({ name, categoryId }),
   arrange: sortNewestFirst,
 
-  // une fiche attend que sa catégorie existe côté serveur
   dependsOnPending: (s) => isTempId(s.categoryId),
   syncFirst: [() => offlineCategoryService.syncToServer()],
 
   matchOnServer: (local, server) =>
     server.find((s) => Number(s.categoryId) === Number(local.categoryId) && sameText(s.name, local.name)),
 
-  // les cartes de la fiche temporaire passent sur l'id serveur
   afterReplace: (tx, tempId, server) => remapSheetId(tx, tempId, server.id),
 
-  // supprimer une fiche supprime ses cartes (et leurs versions locales)
   beforeRemove: async (tx, id) => {
     const ideas = tx.objectStore('ideas');
-    const versions = tx.objectStore('ideaVersions');
     for (const idea of await ideas.index('by_sheet').getAll(id)) {
-      for (const v of await versions.index('by_idea').getAll(idea.id)) await versions.delete(v.id);
       await ideas.delete(idea.id);
       await queueOp(tx, 'idea', 'delete', idea.id); // ignoré pour les ids temporaires
     }

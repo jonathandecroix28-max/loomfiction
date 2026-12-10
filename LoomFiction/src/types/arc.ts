@@ -1,23 +1,41 @@
-/** Un arc narratif d'un roman : sa couleur, un mini synopsis de l'histoire en cours, et ses chapitres. */
 export interface Arc {
   id: number;
   bookId: number;
   name: string;
   color: string;
-  /** Mini synopsis : où en est cet arc dans l'histoire ? */
   synopsis: string;
-  /** Chapitres qui portent cet arc (un chapitre peut appartenir à plusieurs arcs). */
   chapterIds: number[];
+  x?: number;
+  y?: number;
   createdAt: string;
   updatedAt: string;
 }
 
-/** Relation orientée entre deux arcs (ex. « déclenche », « croise », « résout »). */
+
+export type ArcLinkType = 'then' | 'parallel' | 'past' | 'related';
+
+export interface ArcLinkTypeMeta {
+  label: string;
+  short: string;
+  hint: string;
+  directional: boolean;
+}
+
+export const ARC_LINK_ORDER: ArcLinkType[] = ['then', 'parallel', 'past', 'related'];
+
+export const ARC_LINK_TYPES: Record<ArcLinkType, ArcLinkTypeMeta> = {
+  then: { label: 'Puis', short: 'puis', hint: 'Le second arc se déroule après le premier.', directional: true },
+  parallel: { label: 'En même temps', short: 'en même temps', hint: 'Les deux arcs se déroulent au même moment.', directional: false },
+  past: { label: 'Dans son passé', short: 'passé', hint: 'Le second arc se déroule dans le passé du premier (flashback, origines).', directional: true },
+  related: { label: 'Lié à', short: 'lié', hint: 'Les arcs se croisent ou s’influencent, sans ordre de temps.', directional: false },
+};
+
 export interface ArcLink {
   id: number;
   bookId: number;
   fromArcId: number;
   toArcId: number;
+  type: ArcLinkType;
   label: string;
   createdAt: string;
   updatedAt: string;

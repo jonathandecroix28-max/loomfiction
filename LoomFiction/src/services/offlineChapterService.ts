@@ -30,7 +30,7 @@ const repo = createOfflineRepository<ChapterResponse, ChapterPayload>({
   finalize: deduplicateChapters,
   pendingPosition: 'end',
 
-  // un chapitre attend que son livre existe côté serveur
+
   dependsOnPending: (c) => isTempId(c.book_id),
   syncFirst: [() => offlineBookService.syncToServer()],
 
@@ -53,10 +53,8 @@ const repo = createOfflineRepository<ChapterResponse, ChapterPayload>({
     await remapChapterId(tx, tempId, server.id);
   },
 
-  beforeRemove: async (tx, id) => {
-    const versions = tx.objectStore('chapterVersions');
-    for (const v of await versions.index('by_chapter').getAll(id)) await versions.delete(v.id);
-  },
+ 
+  
 });
 
 const chaptersOfBook = async (bookId: number) =>
