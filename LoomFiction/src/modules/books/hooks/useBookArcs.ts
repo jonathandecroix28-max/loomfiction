@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { offlineArcService } from '../../../services/offlineArcService';
-import type { Arc, ArcLink } from '../../../types/arc';
+import type { Arc, ArcLink, ArcLinkType } from '../../../types/arc';
 
-/** Arcs, relations entre arcs et chapitres des arcs d'un roman, avec leurs actions. Tout est local. */
 export function useBookArcs(bookId: number | null) {
   const [arcs, setArcs] = useState<Arc[]>([]);
   const [arcLinks, setArcLinks] = useState<ArcLink[]>([]);
@@ -50,21 +49,31 @@ export function useBookArcs(bookId: number | null) {
     await reload();
   };
 
-  /** Renvoie la relation créée, ou null si elle existait déjà. */
-  const createArcLink = async (fromArcId: number, toArcId: number) => {
+  const createArcLink = async (fromArcId: number, toArcId: number, type: ArcLinkType) => {
     if (bookId == null) return null;
-    const link = await offlineArcService.createArcLink({ bookId, fromArcId, toArcId });
+    const link = await offlineArcService.createArcLink({ bookId, fromArcId, toArcId, type });
     if (link) await reload();
     return link;
   };
 
-  const updateArcLink = async (id: number, patch: { label?: string; swap?: boolean }) => {
+  const updateArcLink = async (id: number, patch: { label?: string; swap?: boolean; type?: ArcLinkType }) => {
     await offlineArcService.updateArcLink(id, patch);
     await reload();
   };
 
   const deleteArcLink = async (id: number) => {
     await offlineArcService.removeArcLink(id);
+    await reload();
+  };
+
+  const setPositions = async (positions: Record<number, { x: number; y: number }>) => {
+    await offlineArcService.setArcPositions(positions);
+    await reload();
+  };
+
+  const clearPositions = async () => {
+    if (bookId == null) return;
+    await offlineArcService.clearArcPositions(bookId);
     await reload();
   };
 
@@ -80,6 +89,8 @@ export function useBookArcs(bookId: number | null) {
     createArcLink,
     updateArcLink,
     deleteArcLink,
+    setPositions,
+    clearPositions,
   };
 }
 
