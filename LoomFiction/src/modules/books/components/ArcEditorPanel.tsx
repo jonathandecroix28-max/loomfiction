@@ -13,7 +13,6 @@ export interface ArcDraft {
 interface Props {
   mode: 'create' | 'edit';
   initial: ArcDraft;
-  /** Couleurs déjà prises par d'autres arcs (indication visuelle). */
   usedColors: string[];
   onSubmit: (draft: ArcDraft) => Promise<void> | void;
   onCancel: () => void;

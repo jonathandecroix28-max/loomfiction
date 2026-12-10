@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ChapterResponse } from '../../../types/chapter';
-import type { Arc, ArcLink, GraphSelection } from '../../../types/arc';
+import { ARC_LINK_ORDER, ARC_LINK_TYPES, type Arc, type ArcLink, type ArcLinkType, type GraphSelection } from '../../../types/arc';
 import { IconBook, IconClose, IconDelete, IconEdit, IconSave, IconCompare } from '../../../components/icons';
 import { ActionButton } from '../../../components/ActionButton';
 
@@ -17,6 +17,7 @@ interface Props {
   onRemoveFromArc: (chapterId: number) => void;
   onSaveLabel: (linkId: number, label: string) => void;
   onSwapLink: (linkId: number) => void;
+  onChangeType: (linkId: number, type: ArcLinkType) => void;
   onDeleteLink: (linkId: number) => void;
 }
 
@@ -46,6 +47,7 @@ function LinkDetail({
   arcLinks,
   onSaveLabel,
   onSwapLink,
+  onChangeType,
   onDeleteLink,
 }: Props & { linkId: number }) {
   const link = arcLinks.find((l) => l.id === linkId);
@@ -53,7 +55,7 @@ function LinkDetail({
   const to = arcs.find((a) => a.id === link?.toArcId);
   // Le champ est recréé quand on change de relation (key) : pas de synchronisation d'état à gérer.
   if (!link || !from || !to) return null;
-  return <LinkForm key={`${link.id}-${link.label}`} link={link} from={from} to={to} onSaveLabel={onSaveLabel} onSwapLink={onSwapLink} onDeleteLink={onDeleteLink} />;
+  return <LinkForm key={`${link.id}-${link.label}`} link={link} from={from} to={to} onSaveLabel={onSaveLabel} onSwapLink={onSwapLink} onChangeType={onChangeType} onDeleteLink={onDeleteLink} />;
 }
 
 function LinkForm({
@@ -62,6 +64,7 @@ function LinkForm({
   to,
   onSaveLabel,
   onSwapLink,
+  onChangeType,
   onDeleteLink,
 }: {
   link: ArcLink;
@@ -69,9 +72,15 @@ function LinkForm({
   to: Arc;
   onSaveLabel: (linkId: number, label: string) => void;
   onSwapLink: (linkId: number) => void;
+  onChangeType: (linkId: number, type: ArcLinkType) => void;
   onDeleteLink: (linkId: number) => void;
 }) {
   const [label, setLabel] = useState(link.label);
+  const meta = ARC_LINK_TYPES[link.type];
+  // Une seule voie d’enregistrement (Entrée, perte de focus ou bouton) : pas de double écriture.
+  const commit = () => {
+    if (label.trim() !== link.label) onSaveLabel(link.id, label);
+  };
 
   return (
     <div className="space-y-3">
@@ -80,37 +89,60 @@ function LinkForm({
           <span className="size-2.5 rounded-full" style={{ backgroundColor: from.color }} aria-hidden="true" />
           {from.name}
         </span>
-        <span className="text-amber-400" aria-hidden="true">→</span>
+        <span className="text-amber-400" aria-hidden="true">
+          {link.type === 'then' ? '→' : link.type === 'past' ? '↶' : link.type === 'parallel' ? '＝' : '∼'}
+        </span>
         <span className="inline-flex items-center gap-1.5 font-semibold">
           <span className="size-2.5 rounded-full" style={{ backgroundColor: to.color }} aria-hidden="true" />
           {to.name}
         </span>
       </p>
 
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Nature de la relation">
+        {ARC_LINK_ORDER.map((type) => (
+          <button
+            key={type}
+            type="button"
+            role="radio"
+            aria-checked={link.type === type}
+            title={ARC_LINK_TYPES[type].hint}
+            onClick={() => onChangeType(link.id, type)}
+            className={`min-h-9 cursor-pointer rounded-full border px-3 text-xs transition ${
+              link.type === type
+                ? 'border-amber-500 bg-amber-900/50 text-amber-50'
+                : 'border-amber-900/35 bg-neutral-900/70 text-amber-200/70 hover:bg-neutral-800'
+            }`}
+          >
+            {ARC_LINK_TYPES[type].label}
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-amber-200/50">{meta.hint}</p>
+
       <div className="flex gap-2">
         <input
           type="text"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
-          onBlur={() => {
-            if (label.trim() !== link.label) onSaveLabel(link.id, label);
-          }}
+          onBlur={commit}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              onSaveLabel(link.id, label);
+              commit();
             }
           }}
-          placeholder="Nature du lien : déclenche, croise, résout…"
-          aria-label="Nature de la relation"
+          placeholder="Nom (facultatif) : déclenche, croise, résout…"
+          aria-label="Nom de la relation"
           maxLength={40}
           className="min-w-0 flex-1 rounded-xl border border-amber-900/40 bg-neutral-900 px-3 py-2 font-serif text-base text-amber-100 placeholder:text-amber-200/35 focus:border-amber-500 focus:outline-none sm:text-xs"
         />
-        <ActionButton icon={IconSave} label="Enregistrer" tone="accent" onClick={() => onSaveLabel(link.id, label)} />
+        <ActionButton icon={IconSave} label="Enregistrer" tone="accent" onClick={commit} />
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        <ActionButton icon={IconCompare} label="Inverser le sens" labels="always" onClick={() => onSwapLink(link.id)} />
+        {meta.directional && (
+          <ActionButton icon={IconCompare} label="Inverser le sens" labels="always" onClick={() => onSwapLink(link.id)} />
+        )}
         <ActionButton icon={IconDelete} label="Supprimer la relation" tone="danger" labels="always" onClick={() => onDeleteLink(link.id)} />
       </div>
     </div>

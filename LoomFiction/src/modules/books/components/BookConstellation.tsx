@@ -70,8 +70,8 @@ export function BookConstellation({ books, chapterCountOf, arcCountOf, onOpen, o
         <>
           <defs>
             <radialGradient id="book-node" cx="35%" cy="30%" r="80%">
-              <stop offset="0%" stopColor="#3b2a20" />
-              <stop offset="100%" stopColor="#1c1411" />
+              <stop offset="0%" style={{ stopColor: 'var(--g-grad-a)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--g-grad-b)' }} />
             </radialGradient>
           </defs>
 
@@ -96,7 +96,7 @@ export function BookConstellation({ books, chapterCountOf, arcCountOf, onOpen, o
 
           {/* Le métier au centre */}
           <g aria-hidden="true">
-            <circle r={HUB_RADIUS} fill="#231915" stroke="#92400e" strokeWidth={2} />
+            <circle r={HUB_RADIUS} style={{ fill: 'var(--g-node)' }} stroke="#92400e" strokeWidth={2} />
             <IconBooks x={-14} y={-20} width={28} height={28} className="text-amber-400" />
             <text y={26} textAnchor="middle" className="fill-amber-200/70 text-[10px] uppercase tracking-widest">
               Métier
@@ -161,7 +161,7 @@ export function BookConstellation({ books, chapterCountOf, arcCountOf, onOpen, o
 
                     {/* Compteur de chapitres */}
                     <g transform={`translate(${node.r * 0.72} ${node.r * 0.72})`}>
-                      <circle r={14} fill="#1c1411" stroke={node.color} strokeWidth={2} />
+                      <circle r={14} style={{ fill: 'var(--g-node-bg)' }} stroke={node.color} strokeWidth={2} />
                       <text y={4.5} textAnchor="middle" className="fill-amber-100 text-[12px] font-bold">
                         {chapters}
                       </text>
@@ -169,7 +169,7 @@ export function BookConstellation({ books, chapterCountOf, arcCountOf, onOpen, o
                   </>
                 ) : (
                   <>
-                    <circle r={node.r} fill="#1c1411" stroke={node.color} strokeWidth={2.5} strokeDasharray="7 7" opacity={0.85} />
+                    <circle r={node.r} style={{ fill: 'var(--g-node-bg)' }} stroke={node.color} strokeWidth={2.5} strokeDasharray="7 7" opacity={0.85} />
                     <path d="M-14 0H14M0 -14V14" stroke={node.color} strokeWidth={3.5} strokeLinecap="round" />
                   </>
                 )}
@@ -178,7 +178,7 @@ export function BookConstellation({ books, chapterCountOf, arcCountOf, onOpen, o
                   y={node.r + 22}
                   textAnchor="middle"
                   className="fill-amber-100 text-[14px] font-semibold"
-                  stroke="#1c1411"
+                  style={{ stroke: 'var(--g-halo)' }}
                   strokeWidth={4}
                   paintOrder="stroke"
                 >
@@ -189,7 +189,7 @@ export function BookConstellation({ books, chapterCountOf, arcCountOf, onOpen, o
                     y={node.r + 40}
                     textAnchor="middle"
                     className="fill-amber-200/60 text-[11px]"
-                    stroke="#1c1411"
+                    style={{ stroke: 'var(--g-halo)' }}
                     strokeWidth={3}
                     paintOrder="stroke"
                   >
