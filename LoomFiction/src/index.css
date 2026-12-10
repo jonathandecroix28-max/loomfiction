@@ -115,6 +115,86 @@ html.sunrise-mode {
 }
 
 /* ═══════════════════════════════════════════════════════════════
+   Graphes (SVG) : couleurs des nœuds, halos et cartes brouillon.
+   En SVG, un attribut fill="#xxxxxx" ne suit pas le thème : on passe
+   par ces variables (style={{ fill: 'var(--g-node)' }}).
+   Le mode sombre reprend exactement les valeurs d'origine.
+   ═══════════════════════════════════════════════════════════════ */
+:root {
+  --g-node: #231915;           /* disque d'un chapitre */
+  --g-node-bg: #1c1411;        /* disque « Ajouter » */
+  --g-node-selected: #78350f;  /* chapitre sélectionné */
+  --g-halo: #1c1411;           /* contour qui détache le texte du fond */
+  --g-ring: #fcd34d;           /* anneau de sélection */
+  --g-draft: #0f172a;          /* carte brouillon */
+  --g-draft-2: #1e293b;        /* menu « + Ajouter » */
+  --g-grad-a: #3b2a20;         /* dégradé des disques : reflet */
+  --g-grad-b: #1c1411;         /* dégradé des disques : ombre */
+}
+
+html.sunrise-mode {
+  --g-node: #fff4de;
+  --g-node-bg: #f4dfb8;
+  --g-node-selected: #f1d6a6;
+  --g-halo: #f4dfb8;
+  --g-ring: #b8420a;
+  --g-draft: #f8ecd2;
+  --g-draft-2: #ecd9b0;
+  --g-grad-a: #fff9ec;
+  --g-grad-b: #f1d6a6;
+
+  /* Gris « slate » (éléments brouillon) : échelle inversée, ton chaud */
+  --color-slate-50:  #2a1507;
+  --color-slate-100: #2f1b0c;
+  --color-slate-200: #3d2412;
+  --color-slate-300: #5a3212;
+  --color-slate-400: #7a4a22;
+  --color-slate-500: #94693f;
+  --color-slate-600: #c9a56e;
+  --color-slate-700: #dfc08a;
+  --color-slate-800: #ecd2a4;
+  --color-slate-900: #f6e4c0;
+  --color-slate-950: #fbefd6;
+
+  /* Pastilles de type (chapitre / scène / idée) */
+  --color-sky-100: #0c3a5c;
+  --color-sky-900: #bfdcf0;
+  --color-violet-100: #3b1d73;
+  --color-violet-900: #d9cdf5;
+}
+
+/* Filet de sécurité : mêmes couleurs écrites en dur dans d'autres graphes.
+   Un sélecteur CSS l'emporte sur un attribut SVG. */
+svg [fill="#231915"] { fill: var(--g-node); }
+svg [fill="#1c1411"] { fill: var(--g-node-bg); }
+svg [fill="#78350f"] { fill: var(--g-node-selected); }
+svg [fill="#0f172a"] { fill: var(--g-draft); }
+svg [fill="#1e293b"] { fill: var(--g-draft-2); }
+svg [stroke="#1c1411"] { stroke: var(--g-halo); }
+svg [stroke="#fcd34d"] { stroke: var(--g-ring); }
+svg stop[stop-color="#3b2a20"] { stop-color: var(--g-grad-a); }
+svg stop[stop-color="#1c1411"] { stop-color: var(--g-grad-b); }
+
+/* Voile de modale plus léger que /70 */
+.bg-black\/60 {
+  background-color: var(--c-overlay);
+}
+
+/* Mode clair : texte « cream » sur fond ambre translucide ou clair = illisible.
+   (boutons / pastilles sélectionnés : bg-amber-900/50 text-amber-50, etc.) */
+html.sunrise-mode .text-amber-50[class*="bg-amber-9"],
+html.sunrise-mode .text-amber-50[class*="bg-amber-950"],
+html.sunrise-mode .text-amber-50[class*="bg-amber-600/"],
+html.sunrise-mode .text-amber-50[class*="bg-amber-700/"],
+html.sunrise-mode .text-amber-50[class*="bg-amber-800/"] {
+  color: var(--c-heading);
+}
+
+.bg-\[\#221814\]\/95 {
+  background-color: color-mix(in srgb, var(--c-page) 95%, transparent);
+}
+
+/* ═══════════════════════════════════════════════════════════════
    Base
    ═══════════════════════════════════════════════════════════════ */
 html {

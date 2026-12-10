@@ -46,6 +46,8 @@ const ARC_OFFSET = 34;
 
 const PAGE = 'var(--c-page)';
 const SURFACE = 'var(--c-surface)';
+/** Fond des pastilles « + » : suit le thème (l'ancien rgba(23,23,23) restait noir en mode clair). */
+const PLACEHOLDER_FILL = 'color-mix(in srgb, var(--c-surface) 80%, transparent)';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -927,7 +929,7 @@ export function SheetNetwork({
                   >
                     <circle
                       r={isSlotHovered ? 14 : 12}
-                      fill={isSlotHovered ? 'rgba(217, 119, 6, 0.22)' : 'rgba(23, 23, 23, 0.7)'}
+                      style={{ fill: isSlotHovered ? 'rgba(217, 119, 6, 0.22)' : PLACEHOLDER_FILL }}
                       stroke={arc.color}
                       strokeOpacity={isSlotHovered ? 0.95 : 0.55}
                       strokeWidth={1.6}
@@ -985,7 +987,7 @@ export function SheetNetwork({
             >
               <circle
                 r={hoveredPlaceholder === 'category' ? 16 : 14}
-                fill={hoveredPlaceholder === 'category' ? 'rgba(217, 119, 6, 0.22)' : 'rgba(23, 23, 23, 0.75)'}
+                style={{ fill: hoveredPlaceholder === 'category' ? 'rgba(217, 119, 6, 0.22)' : PLACEHOLDER_FILL }}
                 stroke="#d97706"
                 strokeOpacity={hoveredPlaceholder === 'category' ? 0.95 : 0.6}
                 strokeWidth={1.6}
@@ -1040,7 +1042,7 @@ export function SheetNetwork({
             >
               <circle
                 r={hoveredPlaceholder === 'empty-sheet' ? 16 : 14}
-                fill={hoveredPlaceholder === 'empty-sheet' ? 'rgba(217, 119, 6, 0.22)' : 'rgba(23, 23, 23, 0.75)'}
+                style={{ fill: hoveredPlaceholder === 'empty-sheet' ? 'rgba(217, 119, 6, 0.22)' : PLACEHOLDER_FILL }}
                 stroke="#f59e0b"
                 strokeOpacity={hoveredPlaceholder === 'empty-sheet' ? 0.95 : 0.6}
                 strokeWidth={1.6}

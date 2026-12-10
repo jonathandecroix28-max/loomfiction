@@ -96,7 +96,6 @@ export function Navbar({ collapsed = false }: NavbarProps) {
       >
         <nav aria-label="Navigation principale" className="mx-auto flex h-16 max-w-7xl items-center gap-8 px-6">
           <div className="flex min-w-0 items-center gap-2">
-            {ExplorerToggle}
             {Logo}
           </div>
 
@@ -127,7 +126,9 @@ export function Navbar({ collapsed = false }: NavbarProps) {
           </ul>
 
           <div className="ml-auto flex items-center gap-2">
-            <ThemeToggle />
+           {ExplorerToggle}
+           <ThemeToggle />
+            
           </div>
         </nav>
         <div aria-hidden="true" className={SELVEDGE} />
@@ -137,10 +138,10 @@ export function Navbar({ collapsed = false }: NavbarProps) {
       <header ref={mobileTopRef} className="sticky top-0 z-40 bg-[#1c1411] shadow-md sm:hidden">
         <div className="flex h-14 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-2">
-            {ExplorerToggle}
             {Logo}
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {ExplorerToggle}
             <ThemeToggle />
           </div>
         </div>
