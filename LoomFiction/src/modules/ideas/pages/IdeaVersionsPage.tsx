@@ -15,7 +15,7 @@ import {
   VersionsHeader,
   VersionsLoading,
 } from '../../../components/versions/VersionParts';
-import { VersionList } from '../../../components/versions/VersionList';
+import { VersionGraphSection } from '../../../components/versions/VersionGraphSection';
 import { useConfirm } from '../../../components/feedback/FeedbackProvider';
 import { IconClose } from '../../../components/icons';
 
@@ -159,7 +159,8 @@ export function IdeaVersionsPage() {
         </VersionsFilterBar>
 
         <div className="flex flex-col gap-4 sm:gap-6">
-          <VersionList
+          <VersionGraphSection
+            currentLabel="Idée"
             versions={compare.visibleVersions}
             selectedId={selectedVersion?.id ?? null}
             onView={(version) => navigate(`/ideas/${numIdeaId}/versions/${version.id}`)}

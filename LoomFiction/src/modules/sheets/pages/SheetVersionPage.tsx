@@ -17,7 +17,7 @@ import {
   VersionsHeader,
   VersionsLoading,
 } from '../../../components/versions/VersionParts';
-import { VersionList } from '../../../components/versions/VersionList';
+import { VersionGraphSection } from '../../../components/versions/VersionGraphSection';
 import { toUpsert } from '../sheetLinks';
 import type { IdeaResponse } from '../../../types/idea';
 import type { SheetSnapshotCard, SheetVersion } from '../../../types/sheetVersion';
@@ -353,7 +353,9 @@ export function SheetVersionsPage() {
         </VersionsFilterBar>
 
         <div className="flex flex-col gap-4 sm:gap-6">
-          <VersionList
+          <VersionGraphSection
+            currentLabel="Fiche"
+            detailOf={(version) => `${(version as SheetVersion).cards.length} ${(version as SheetVersion).cards.length > 1 ? 'cartes' : 'carte'}`}
             versions={compare.visibleVersions}
             selectedId={versionToCompare?.id ?? null}
             onView={(version) => navigate(`${versionsPath}/${version.id}`)}

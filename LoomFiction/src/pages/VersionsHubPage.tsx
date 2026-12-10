@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { offlineChapterService } from '../services/offlineChapterService';
 import { offlineChapterVersionService } from '../services/offlineChapterVersionService';
@@ -19,6 +19,25 @@ import type { SheetVersion } from '../types/sheetVersion';
 import { IconBooks, IconGlobe, IconSheet } from '../components/icons';
 import { useConfirm, useToast } from '../components/feedback/FeedbackProvider';
 import { VersionsSection } from '../components/versions/VersionsSection';
+import { BookScopeConstellation } from '../components/graph/BookScopeConstellation';
+import { OrphanVersionsPanel } from '../components/versions/OrphanVersionsPanel';
+import {
+  KIND_LABEL as PARENT_KIND_LABEL,
+  VersionParentsGraph,
+  type GhostNode,
+  type ParentNode,
+} from '../components/versions/VersionParentsGraph';
+import { restoreOrphan, type RestoreOptions } from '../services/versionRestoreService';
+import {
+  ORPHAN_RETENTION_DAYS,
+  buildOrphanGroups,
+  daysLeft,
+  forgetOrphans,
+  isExpired,
+  syncOrphanLedger,
+  type OrphanGroup,
+  type OrphanLedger,
+} from '../utils/versions/orphanVersions';
 import { HubCompareModal } from '../components/versions/HubCompareModal';
 import type { VersionRow } from '../components/versionsHubTypes';
 import { htmlToPlainText } from '../utils/versions/sanitizeHtml';
@@ -65,6 +84,13 @@ export function VersionsHubPage() {
 
   const [search, setSearch] = useState('');
   const [bookFilter, setBookFilter] = useState('all');
+  const [view, setView] = useState<'books' | 'parents' | 'list'>('books');
+  const [selectedNode, setSelectedNode] = useState<string | null>(null);
+  const [showGhosts, setShowGhosts] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [ledger, setLedger] = useState<OrphanLedger>({});
+  const purging = useRef(false);
 
   const [activeCompare, setActiveCompare] = useState<{
     parentTitle: string;
@@ -132,6 +158,7 @@ export function VersionsHubPage() {
           sheetVersions: sheetVersions ?? [],
           sheetBooks,
         });
+        setHasLoaded(true);
       } catch (loadError) {
         console.error('Erreur de chargement du tableau des versions :', loadError);
         if (!cancelled) setError('Impossible de charger les versions.');
@@ -144,7 +171,7 @@ export function VersionsHubPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey]);
 
   const handleDeleteVersion = async (row: VersionRow) => {
     const ok = await confirm({
@@ -180,6 +207,101 @@ export function VersionsHubPage() {
       console.error('Erreur lors de la suppression de la version :', err);
       toast.error('Impossible de supprimer la version.');
     }
+  };
+
+  // ── Parents disparus : restauration, et suppression automatique après ORPHAN_RETENTION_DAYS jours ──
+  const orphanGroups = useMemo(
+    () =>
+      buildOrphanGroups({
+        chapters: loaded.chapters,
+        ideas: loaded.ideas,
+        sheetVersions: loaded.sheetVersions,
+        sheetIds: new Set(loaded.sheets.map((sheet) => sheet.id)),
+      }),
+    [loaded.chapters, loaded.ideas, loaded.sheetVersions, loaded.sheets]
+  );
+
+  const dropGroups = (groups: OrphanGroup[]) => {
+    const ids = { chapter: new Set<number>(), idea: new Set<number>(), sheet: new Set<number>() };
+    groups.forEach((group) => group.versions.forEach((version) => ids[group.kind].add(version.id)));
+    setLoaded((prev) => ({
+      ...prev,
+      chapters: prev.chapters.filter((c) => !ids.chapter.has(c.version.id)),
+      ideas: prev.ideas.filter((i) => !ids.idea.has(i.version.id)),
+      sheetVersions: prev.sheetVersions.filter((v) => !ids.sheet.has(v.id)),
+    }));
+  };
+
+  /** Supprime toutes les versions de chaque groupe ; renvoie les groupes entièrement supprimés. */
+  const removeGroups = async (groups: OrphanGroup[]) => {
+    const done: OrphanGroup[] = [];
+    for (const group of groups) {
+      const remove: (id: number) => Promise<unknown> =
+        group.kind === 'chapter'
+          ? offlineChapterVersionService.remove
+          : group.kind === 'idea'
+            ? offlineIdeaVersionService.remove
+            : offlineSheetVersionService.remove;
+      const results = await Promise.allSettled(group.versions.map((version) => remove(version.id)));
+      if (results.every((r) => r.status === 'fulfilled' && r.value !== false)) done.push(group);
+    }
+    if (done.length > 0) {
+      dropGroups(done);
+      forgetOrphans(done.map((group) => group.key));
+    }
+    return done;
+  };
+
+  // Le compte à rebours démarre quand un parent est vu introuvable ; il s'arrête si le parent revient.
+  // On ne touche à rien tant que le chargement n'est pas terminé sans erreur.
+  useEffect(() => {
+    if (isLoading || error) return;
+    const nextLedger = syncOrphanLedger(orphanGroups.map((group) => group.key));
+    setLedger(nextLedger);
+
+    const expired = orphanGroups.filter((group) => isExpired(nextLedger[group.key]));
+    if (expired.length === 0 || purging.current) return;
+
+    purging.current = true;
+    void removeGroups(expired)
+      .then((done) => {
+        if (done.length > 0) {
+          toast.info(
+            `${done.length} ${done.length > 1 ? 'éléments sans parent supprimés' : 'élément sans parent supprimé'} après ${ORPHAN_RETENTION_DAYS} jours.`
+          );
+        }
+      })
+      .finally(() => {
+        purging.current = false;
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orphanGroups, isLoading, error]);
+
+  const handleRestore = async (group: OrphanGroup, options: RestoreOptions) => {
+    try {
+      await restoreOrphan(group, options);
+      forgetOrphans([group.key]);
+      toast.success(`« ${group.title} » restauré depuis la v${group.latest.versionNumber}.`);
+      setReloadKey((key) => key + 1);
+      return true;
+    } catch (restoreError) {
+      console.error('Erreur lors de la restauration depuis la dernière version :', restoreError);
+      toast.error(restoreError instanceof Error ? restoreError.message : 'Impossible de restaurer cet élément.');
+      return false;
+    }
+  };
+
+  const handleDiscard = async (group: OrphanGroup) => {
+    const ok = await confirm({
+      title: `Supprimer les ${group.versions.length} version(s) de « ${group.title} » ?`,
+      message: 'L’élément n’existe plus : ces versions seront perdues définitivement. Cette action est irréversible.',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    const done = await removeGroups([group]);
+    if (done.length > 0) toast.success('Versions supprimées.');
+    else toast.error('Impossible de supprimer ces versions.');
   };
 
   const bookTitleById = useMemo(
@@ -311,6 +433,97 @@ export function VersionsHubPage() {
   const visibleSheets = sheetRows.filter(matches);
   const filtering = bookFilter !== 'all' || query !== '';
 
+  // Versions par roman (même critère que le filtre « Roman » : les parents introuvables sont ignorés)
+  const versionsByBook = useMemo(() => {
+    const map = new Map<number | null, { chapters: number; ideas: number; sheets: number }>();
+    const count = (rows: VersionRow[], key: 'chapters' | 'ideas' | 'sheets') => {
+      for (const row of rows) {
+        if (row.missing) continue;
+        const id = row.bookId ?? null;
+        const entry = map.get(id) ?? { chapters: 0, ideas: 0, sheets: 0 };
+        entry[key] += 1;
+        map.set(id, entry);
+      }
+    };
+    count(chapterRows, 'chapters');
+    count(ideaRows, 'ideas');
+    count(sheetRows, 'sheets');
+    return map;
+  }, [chapterRows, ideaRows, sheetRows]);
+
+  const versionCountOf = (bookId: number | null) => {
+    const entry = versionsByBook.get(bookId);
+    return entry ? entry.chapters + entry.ideas + entry.sheets : 0;
+  };
+  const versionDetailOf = (bookId: number | null) => {
+    const entry = versionsByBook.get(bookId);
+    if (!entry) return '';
+    const parts: string[] = [];
+    if (entry.chapters) parts.push(`${entry.chapters} chap.`);
+    if (entry.ideas) parts.push(`${entry.ideas} ${entry.ideas > 1 ? 'idées' : 'idée'}`);
+    if (entry.sheets) parts.push(`${entry.sheets} ${entry.sheets > 1 ? 'fiches' : 'fiche'}`);
+    return parts.join(' · ');
+  };
+
+  const openList = (filter: string) => {
+    setSearch('');
+    setBookFilter(filter);
+    setView('list');
+  };
+  const openParents = (filter: string) => {
+    setSearch('');
+    setBookFilter(filter);
+    setSelectedNode(null);
+    setView('parents');
+  };
+  const backToGraph = () => {
+    setSearch('');
+    setBookFilter('all');
+    setSelectedNode(null);
+    setView('books');
+  };
+  const scopeLabel =
+    bookFilter === 'all'
+      ? 'Tous les romans'
+      : bookFilter === 'none'
+        ? 'Sans roman (carnet global)'
+        : bookTitleById.get(Number(bookFilter)) ?? 'Roman';
+  const initialLoading = isLoading && !hasLoaded;
+  const showGraph = view === 'books' && !initialLoading && !error;
+  const showParents = view === 'parents' && !initialLoading && !error;
+  const showGraphStatus = view !== 'list' && (initialLoading || !!error);
+
+  const parentNodes: ParentNode[] = (() => {
+    const map = new Map<string, ParentNode>();
+    for (const row of [...chapterRows, ...ideaRows, ...sheetRows]) {
+      if (row.missing || !matches(row)) continue;
+      let node = map.get(row.parentKey);
+      if (!node) {
+        node = { key: row.parentKey, kind: row.kind, title: row.parentTitle, parentPath: row.parentEditorPath ?? null, versions: [] };
+        map.set(row.parentKey, node);
+      }
+      node.versions.push({ id: row.versionId, number: row.versionNumber, name: row.versionName, path: row.openPath ?? null });
+    }
+    const nodes = [...map.values()];
+    nodes.forEach((node) => node.versions.sort((a, b) => a.number - b.number));
+    return nodes.sort((a, b) => b.versions.length - a.versions.length);
+  })();
+
+  const ghostNodes: GhostNode[] = showGhosts
+    ? orphanGroups.map((group) => ({
+        key: group.key,
+        kind: group.kind,
+        title: group.title,
+        count: group.versions.length,
+        latestNumber: group.latest.versionNumber,
+        daysLeft: daysLeft(ledger[group.key]),
+      }))
+    : [];
+
+  const selectedParent = parentNodes.find((node) => node.key === selectedNode) ?? null;
+  const selectedGhost = showGhosts ? orphanGroups.find((group) => group.key === selectedNode) ?? null : null;
+  const totalVersions = chapterRows.length + ideaRows.length + sheetRows.length;
+
   const renderContext = (row: VersionRow): ReactNode => {
     if (row.missing) {
       return (
@@ -379,7 +592,192 @@ export function VersionsHubPage() {
     <div className="loom relative flex min-h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] items-start bg-[var(--c-page)] font-serif text-[var(--c-ink)]">
       {/* overflow-x masqué sur le contenu seulement : sur le parent, il casserait le « sticky » de l’explorateur */}
       <div className="min-w-0 flex-1 self-stretch overflow-x-hidden">
+      {showGraphStatus ? (
+        <div className="flex h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] items-center justify-center px-4">
+          {error ? (
+            <div className="rounded-2xl border border-red-900/30 bg-red-950/20 p-6 text-red-200 shadow-xl">{error}</div>
+          ) : (
+            <p className="animate-pulse font-serif text-lg italic text-amber-200/60">Ouverture des versions…</p>
+          )}
+        </div>
+      ) : showGraph ? (
+        <div className="flex h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] flex-col">
+          <header className="z-20 shrink-0 border-b border-amber-900/35 bg-neutral-950/90 px-3 py-2 sm:px-6 sm:py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <div className="min-w-0">
+                <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-amber-300/60">
+                  Métier à tisser · Versions · {totalVersions} {totalVersions > 1 ? 'versions' : 'version'}
+                </p>
+                <h1 className="truncate font-display text-lg font-bold text-amber-100 sm:text-xl">Versions par roman</h1>
+              </div>
+              {orphanGroups.length > 0 && (
+                <button
+                  onClick={() => openList('all')}
+                  className="rounded-xl border border-amber-700/50 bg-amber-950/40 px-3 py-1.5 font-sans text-sm font-medium text-amber-200 transition-colors hover:bg-amber-900/40 cursor-pointer"
+                >
+                  {orphanGroups.length} {orphanGroups.length > 1 ? 'parents disparus' : 'parent disparu'}
+                </button>
+              )}
+              <button
+                onClick={() => openList('all')}
+                className="rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 font-sans text-sm font-medium text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer"
+              >
+                Tout afficher
+              </button>
+            </div>
+          </header>
+
+          <div className="relative flex min-h-0 flex-1">
+            <BookScopeConstellation
+              books={loaded.books}
+              countOf={versionCountOf}
+              orphanCount={versionCountOf(null)}
+              unit={{ one: 'version', many: 'versions' }}
+              detailOf={versionDetailOf}
+              ariaLabel="Versions par roman : choisissez un roman pour explorer ses dossiers de versions"
+              onOpenBook={(bookId) => openParents(String(bookId))}
+              onOpenOrphans={() => openParents('none')}
+            />
+            <p className="pointer-events-none absolute bottom-3 left-3 max-w-[60%] font-sans text-[11px] text-amber-200/45">
+              Cliquez sur un roman pour ouvrir le graphe de ses versions, ou sur « Sans roman » pour le carnet global.
+            </p>
+          </div>
+        </div>
+      ) : showParents ? (
+        <div className="flex h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] flex-col">
+          <header className="z-20 shrink-0 border-b border-amber-900/35 bg-neutral-950/90 px-3 py-2 sm:px-6 sm:py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <div className="flex min-w-0 items-center gap-2 font-sans">
+                <button
+                  onClick={backToGraph}
+                  className="rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 text-sm font-medium text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer"
+                >
+                  ← Romans
+                </button>
+                <div className="min-w-0">
+                  <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-amber-300/60">
+                    Métier à tisser · Versions · {parentNodes.length} {parentNodes.length > 1 ? 'parents' : 'parent'}
+                  </p>
+                  <h1 className="truncate font-display text-lg font-bold text-amber-100 sm:text-xl">{scopeLabel}</h1>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 font-sans">
+                {orphanGroups.length > 0 && (
+                  <button
+                    aria-pressed={showGhosts}
+                    onClick={() => {
+                      setShowGhosts((value) => !value);
+                      setSelectedNode(null);
+                    }}
+                    className={`rounded-xl border px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
+                      showGhosts
+                        ? 'border-amber-700/50 bg-amber-950/40 text-amber-200 hover:bg-amber-900/40'
+                        : 'border-amber-900/30 bg-neutral-900 text-amber-200/60 hover:bg-neutral-800'
+                    }`}
+                  >
+                    Sans parent ({orphanGroups.length})
+                  </button>
+                )}
+                <button
+                  onClick={() => setView('list')}
+                  className="rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 text-sm font-medium text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer"
+                >
+                  Liste détaillée
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <div className="relative flex min-h-0 flex-1">
+            <VersionParentsGraph
+              hubLabel={bookFilter === 'none' ? 'Sans roman' : scopeLabel}
+              hubDetail={`${parentNodes.length} ${parentNodes.length > 1 ? 'parents' : 'parent'}`}
+              parents={parentNodes}
+              ghosts={ghostNodes}
+              selectedKey={selectedNode}
+              onSelect={setSelectedNode}
+              ariaLabel={`Versions de ${scopeLabel} : parents et versions sans parent`}
+            />
+            <p className="pointer-events-none absolute bottom-3 left-3 max-w-[60%] font-sans text-[11px] text-amber-200/45">
+              Cliquez sur un nœud pour voir ses versions. Les cercles en pointillés sont des éléments supprimés dont il reste des versions.
+            </p>
+          </div>
+
+          {selectedParent && (
+            <div className="max-h-[40%] shrink-0 overflow-y-auto border-t border-amber-900/35 bg-neutral-950/90 px-3 py-3 font-sans sm:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 truncate font-serif text-base font-semibold text-amber-100">
+                  <span className="mr-2 rounded-full border border-amber-900/30 bg-neutral-900 px-2 py-0.5 font-sans text-[10px] uppercase tracking-wider text-amber-200/70">
+                    {PARENT_KIND_LABEL[selectedParent.kind]}
+                  </span>
+                  {selectedParent.title}
+                </p>
+                {selectedParent.parentPath && (
+                  <button
+                    onClick={() => navigate(`${selectedParent.parentPath}/versions`)}
+                    className="rounded-lg border border-amber-900/30 bg-neutral-900 px-3 py-1 text-xs text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer"
+                  >
+                    Comparer les versions
+                  </button>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {selectedParent.versions.map((version) => (
+                  <button
+                    key={version.id}
+                    disabled={!version.path}
+                    onClick={() => version.path && navigate(version.path)}
+                    title={version.name || `Version ${version.number}`}
+                    className="rounded-full border border-amber-900/30 bg-neutral-900 px-2.5 py-0.5 text-[11px] text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer disabled:cursor-default disabled:opacity-50"
+                  >
+                    v{version.number}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {selectedGhost && (
+            <div className="max-h-[55%] shrink-0 overflow-y-auto border-t border-amber-900/35 bg-neutral-950/90 p-3 sm:px-6">
+              <OrphanVersionsPanel
+                groups={[selectedGhost]}
+                ledger={ledger}
+                books={loaded.books}
+                categories={categories}
+                defaultBookId={/^\d+$/.test(bookFilter) ? Number(bookFilter) : null}
+                onRestore={async (group, options) => {
+                  const ok = await handleRestore(group, options);
+                  if (ok) setSelectedNode(null);
+                  return ok;
+                }}
+                onDiscard={async (group) => {
+                  await handleDiscard(group);
+                  setSelectedNode(null);
+                }}
+              />
+            </div>
+          )}
+        </div>
+      ) : (
       <main className="max-w-7xl mx-auto px-3 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-8">
+        <div className="flex items-center gap-2 font-sans">
+          <button
+            onClick={backToGraph}
+            className="rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 text-sm font-medium text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer"
+          >
+            ← Romans
+          </button>
+          {bookFilter !== 'all' && (
+            <button
+              onClick={() => setView('parents')}
+              className="rounded-xl border border-amber-900/30 bg-neutral-900 px-3 py-1.5 text-sm font-medium text-amber-200 transition-colors hover:bg-neutral-800 cursor-pointer"
+            >
+              Graphe
+            </button>
+          )}
+          <span className="min-w-0 truncate text-sm text-amber-100">{scopeLabel}</span>
+        </div>
+
         <section className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
             <p className="text-[11px] sm:text-xs uppercase tracking-[0.28em] text-amber-200/40 mb-1 sm:mb-2">
@@ -405,6 +803,17 @@ export function VersionsHubPage() {
             </div>
           ))}
         </section>
+
+        {!isLoading && !error && orphanGroups.length > 0 && (
+          <OrphanVersionsPanel
+            groups={orphanGroups}
+            ledger={ledger}
+            books={loaded.books}
+            categories={categories}
+            onRestore={handleRestore}
+            onDiscard={handleDiscard}
+          />
+        )}
 
         <section className="rounded-2xl sm:rounded-3xl border border-amber-900/25 bg-neutral-950/55 p-3 sm:p-5 shadow-xl">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,16rem)_auto] sm:items-end">
@@ -507,6 +916,7 @@ export function VersionsHubPage() {
           </>
         )}
       </main>
+      )}
       </div>
 
       {activeCompare && (

@@ -40,6 +40,19 @@ import { IdeaBookConstellation } from '../components/IdeaBookConstellation';
 /** Niveau de navigation : constellation de romans → graphe des fiches d'un roman (ou des fiches sans roman). */
 type Scope = { kind: 'books' } | { kind: 'book'; bookId: number } | { kind: 'orphans' };
 
+const IMMERSIVE_KEY = 'loomfiction:ideas-immersive';
+
+/** Plein écran du graphe : mémorisé ; au premier passage, activé d’office sur téléphone. */
+function readImmersive(): boolean {
+  try {
+    const saved = localStorage.getItem(IMMERSIVE_KEY);
+    if (saved != null) return saved === '1';
+  } catch {
+    // stockage indisponible : on retombe sur la valeur par défaut
+  }
+  return typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches;
+}
+
 export function IdeasPage() {
   const confirm = useConfirm();
   const toast = useToast();
@@ -66,6 +79,17 @@ export function IdeasPage() {
   const [isIdeaModalOpen, setIsIdeaModalOpen] = useState(false);
   const [isManageCategoriesOpen, setIsManageCategoriesOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [immersive, setImmersive] = useState(readImmersive);
+
+  const toggleImmersive = useCallback(() => {
+    const next = !immersive;
+    setImmersive(next);
+    try {
+      localStorage.setItem(IMMERSIVE_KEY, next ? '1' : '0');
+    } catch {
+      // le choix vaut pour cette session seulement
+    }
+  }, [immersive]);
 
   useEffect(() => {
     offlineBookService
@@ -275,7 +299,7 @@ export function IdeasPage() {
 
   if (isLoading) {
     return (
-      <div className="flex h-[calc(100dvh-var(--nav-top,0px))] items-center justify-center bg-[#1c1411]">
+      <div className="flex h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] items-center justify-center bg-[#1c1411]">
         <p className="animate-pulse font-serif text-lg italic text-amber-200/60">Préparation du métier à tisser...</p>
       </div>
     );
@@ -286,8 +310,8 @@ export function IdeasPage() {
   const inGraph = scope.kind !== 'books';
 
   return (
-    <div className="relative flex h-[calc(100dvh-var(--nav-top,0px))] w-full flex-col overflow-hidden bg-[#1c1411] font-serif text-[#fcf9f2]">
-      {inGraph ? (
+    <div className="relative flex h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] w-full flex-col overflow-hidden bg-[#1c1411] font-serif text-[#fcf9f2]">
+      {inGraph && immersive ? null : inGraph ? (
         <>
           <IdeasHeader
             books={books}
@@ -349,6 +373,8 @@ export function IdeasPage() {
             bookId={scope.kind === 'book' ? scope.bookId : null}
             books={books}
             hideBookPicker
+            isImmersive={immersive}
+            onToggleImmersive={toggleImmersive}
             onArcClick={handleArcClick}
             onPlaceholderClick={handlePlaceholderClick}
             onOpenSheet={(id) => openSheetInDrawer(id)}

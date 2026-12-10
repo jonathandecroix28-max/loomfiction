@@ -14,7 +14,7 @@ import {
   VersionsHeader,
   VersionsLoading,
 } from '../../../components/versions/VersionParts';
-import { VersionList } from '../../../components/versions/VersionList';
+import { VersionGraphSection } from '../../../components/versions/VersionGraphSection';
 import { useConfirm } from '../../../components/feedback/FeedbackProvider';
 import { IconClose } from '../../../components/icons';
 import { DiffView } from '../../../components/diff/DiffView';
@@ -136,7 +136,8 @@ export function ChapterVersionsPage() {
         />
 
         <div className="flex flex-col gap-4 sm:gap-6">
-          <VersionList
+          <VersionGraphSection
+            currentLabel="Manuscrit"
             versions={compare.visibleVersions}
             selectedId={selectedVersion?.id ?? null}
             onView={(version) => navigate(`${editorPath}/versions/${version.id}`)}
