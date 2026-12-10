@@ -11,12 +11,11 @@ export interface Box {
 }
 
 export interface CanvasApi {
-  /** Vrai si le geste en cours/venant de se terminer était un déplacement (pas un clic). */
   wasDrag: () => boolean;
+  toGraph: (clientX: number, clientY: number) => { x: number; y: number };
 }
 
 interface Props {
-  /** Zone affichée au départ (et au « recentrer »). Changer de zone = changer la `key` du composant. */
   base: Box;
   ariaLabel: string;
   children: (api: CanvasApi) => ReactNode;
@@ -28,10 +27,7 @@ const MAX_ZOOM = 4;
 const DRAG_THRESHOLD = 6;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-/**
- * Toile SVG avec déplacement (glisser), zoom (molette, pincement, boutons) et recentrage.
- * Les enfants dessinent dans l'espace de coordonnées de `base`.
- */
+
 export function GraphCanvas({ base, ariaLabel, children, onBackgroundClick }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [view, setView] = useState<Box>(base);
@@ -45,7 +41,6 @@ export function GraphCanvas({ base, ariaLabel, children, onBackgroundClick }: Pr
     setView(next);
   }, []);
 
-  /** Pixels écran → coordonnées du graphe (en tenant compte du centrage « meet » du SVG). */
   const project = (clientX: number, clientY: number, v: Box) => {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return { x: v.x, y: v.y, scale: 1 };
@@ -131,6 +126,11 @@ export function GraphCanvas({ base, ariaLabel, children, onBackgroundClick }: Pr
 
   const wasDrag = useCallback(() => moved.current > DRAG_THRESHOLD, []);
 
+  const toGraph = (clientX: number, clientY: number) => {
+    const { x, y } = project(clientX, clientY, viewRef.current);
+    return { x, y };
+  };
+
   return (
     <div className="relative min-h-0 flex-1">
       <svg
@@ -148,7 +148,7 @@ export function GraphCanvas({ base, ariaLabel, children, onBackgroundClick }: Pr
           if (event.target === event.currentTarget && !wasDrag()) onBackgroundClick?.();
         }}
       >
-        {children({ wasDrag })}
+        {children({ wasDrag, toGraph })}
       </svg>
 
       <div className="absolute bottom-3 right-3 flex flex-col gap-1.5 font-sans">
