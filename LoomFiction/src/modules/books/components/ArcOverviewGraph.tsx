@@ -32,6 +32,12 @@ interface Props {
   onBackgroundClick: () => void;
   onCommitPositions: (positions: Record<number, { x: number; y: number }>) => Promise<void> | void;
   onCommitDraftArcPosition?: (draftArcId: number, pos: { x: number; y: number }) => Promise<void> | void;
+  /**
+   * Mobile (vertical) : positions propres à l’appareil, clés `arc:ID` et `darc:ID`.
+   * Les positions du serveur sont partagées avec le grand écran et ne sont donc jamais modifiées d’ici.
+   */
+  localPositions?: Record<string, { x: number; y: number }>;
+  onCommitLocalPosition?: (key: string, pos: { x: number; y: number }) => void;
   onCreateLink: (fromArcId: number, toArcId: number) => void;
   onCreateDraftLink?: (
     from: { id: number; type: 'official' | 'draft' },
@@ -137,6 +143,8 @@ function autoPositions(arcs: Arc[], links: ArcLink[], vertical: boolean): Map<nu
 }
 
 function effectivePositions(arcs: Arc[], links: ArcLink[], vertical: boolean): Map<number, Placed> {
+  // Mobile : toujours la colonne automatique (les positions manuelles viennent d’un grand écran).
+  if (vertical) return autoPositions(arcs, links, vertical);
   const manual = arcs.filter((a) => typeof a.x === 'number' && typeof a.y === 'number');
   if (manual.length === 0) return autoPositions(arcs, links, vertical);
 
@@ -204,6 +212,8 @@ export function ArcOverviewGraph({
   onBackgroundClick,
   onCommitPositions,
   onCommitDraftArcPosition,
+  localPositions,
+  onCommitLocalPosition,
   onCreateLink,
   onCreateDraftLink,
 }: Props) {
@@ -215,9 +225,22 @@ export function ArcOverviewGraph({
   const visibleDraftArcs = useMemo(() => (showDraftArcs ? draftArcs : []), [draftArcs, showDraftArcs]);
   const visibleDraftLinks = useMemo(() => (showDraftLinks ? draftLinks : []), [draftLinks, showDraftLinks]);
 
+  // Placement de référence : calculé sur TOUS les arcs officiels, même masqués, pour que le plan brouillon
+  // et la vue gardent exactement la même place quand on filtre l’affichage.
+  const allOfficialPositions = useMemo(() => {
+    const auto = effectivePositions(arcs, arcLinks, vertical);
+    if (!vertical || !localPositions) return auto;
+    const next = new Map(auto);
+    for (const id of auto.keys()) {
+      const local = localPositions[`arc:${id}`];
+      if (local) next.set(id, local);
+    }
+    return next;
+  }, [arcs, arcLinks, vertical, localPositions]);
+
   const basePositions = useMemo(
-    () => effectivePositions(visibleArcs, arcLinks, vertical),
-    [visibleArcs, arcLinks, vertical],
+    () => (showOfficial ? allOfficialPositions : new Map<number, Placed>()),
+    [allOfficialPositions, showOfficial],
   );
 
   const [live, setLive] = useState<{ kind: 'official' | 'draft'; id: number; x: number; y: number } | null>(null);
@@ -237,6 +260,7 @@ export function ArcOverviewGraph({
     offX: number;
     offY: number;
     moved: boolean;
+    threshold: number;
   } | null>(null);
 
   const linkRef = useRef<{ fromId: number; fromType: 'official' | 'draft'; pointerId: number } | null>(null);
@@ -250,32 +274,48 @@ export function ArcOverviewGraph({
   }, [basePositions, live]);
 
   const draftPlaneShift = useMemo(() => {
-    const allOfficial = [...basePositions.values()];
-    if (!showOfficial || allOfficial.length === 0) return { x: 0, y: 0 };
-    const maxY = Math.max(...allOfficial.map((p) => p.y)) + H + 150;
-    const maxX = Math.max(...allOfficial.map((p) => p.x)) + W + 150;
-    return vertical ? { x: maxX, y: 0 } : { x: 0, y: maxY };
-  }, [basePositions, vertical, showOfficial]);
+    const allOfficial = [...allOfficialPositions.values()];
+    if (allOfficial.length === 0) return { x: 0, y: 0 };
+    const maxY = Math.max(...allOfficial.map((p) => p.y));
+    // Mobile : tout en une seule colonne, le plan brouillon sous le plan officiel (et sa tuile « nouvel arc »).
+    if (vertical) return { x: 0, y: maxY + H + GAP_ROW + PH_H + 70 };
+    return { x: 0, y: maxY + H + 150 };
+  }, [allOfficialPositions, vertical]);
+
+  // Sur mobile (vertical), les positions manuelles enregistrées depuis un grand écran sont ignorées :
+  // elles décrivent une grille large qui n’a aucun sens dans une seule colonne.
+  const draftPositionsAll = useMemo(() => {
+    const map = new Map<number, Placed>();
+    draftArcs.forEach((dArc, idx) => {
+      const local = vertical ? localPositions?.[`darc:${dArc.id}`] : undefined;
+      if (local) {
+        map.set(dArc.id, local);
+        return;
+      }
+      const hasManual = !vertical && typeof dArc.x === 'number' && typeof dArc.y === 'number';
+      if (hasManual) {
+        map.set(dArc.id, { x: dArc.x as number, y: dArc.y as number });
+        return;
+      }
+      const rawX = vertical ? 0 : idx * (W + GAP_X);
+      const rawY = vertical ? idx * (H + GAP_ROW) : 0;
+      map.set(dArc.id, { x: rawX + draftPlaneShift.x, y: rawY + draftPlaneShift.y });
+    });
+    return map;
+  }, [draftArcs, draftPlaneShift, vertical, localPositions]);
 
   const draftPositions = useMemo(() => {
     const map = new Map<number, Placed>();
-    visibleDraftArcs.forEach((dArc, idx) => {
-      const hasManual = typeof dArc.x === 'number' && typeof dArc.y === 'number';
-      const rawX = hasManual ? (dArc.x as number) : idx * (W + GAP_X);
-      const rawY = hasManual ? (dArc.y as number) : 0;
-      const x = hasManual ? rawX : rawX + draftPlaneShift.x;
-      const y = hasManual ? rawY : rawY + draftPlaneShift.y;
-      if (live && live.kind === 'draft' && live.id === dArc.id) {
-        map.set(dArc.id, { x: live.x, y: live.y });
-      } else {
-        map.set(dArc.id, { x, y });
-      }
-    });
+    for (const dArc of visibleDraftArcs) {
+      const p = draftPositionsAll.get(dArc.id);
+      if (!p) continue;
+      map.set(dArc.id, live && live.kind === 'draft' && live.id === dArc.id ? { x: live.x, y: live.y } : p);
+    }
     return map;
-  }, [visibleDraftArcs, draftPlaneShift, live]);
+  }, [visibleDraftArcs, draftPositionsAll, live]);
 
   const draftPlaceholder = useMemo<Placed>(() => {
-    const all = [...draftPositions.values()];
+    const all = [...draftPositionsAll.values()];
     if (all.length === 0) {
       return { x: draftPlaneShift.x, y: draftPlaneShift.y };
     }
@@ -284,7 +324,7 @@ export function ArcOverviewGraph({
     return vertical
       ? { x: draftPlaneShift.x, y: Math.max(...all.map((p) => p.y)) + H + GAP_ROW }
       : { x: right + W + GAP_X, y: top + (H - PH_H) / 2 };
-  }, [draftPositions, draftPlaneShift, vertical]);
+  }, [draftPositionsAll, draftPlaneShift, vertical]);
 
   const nodeAt = (
     x: number,
@@ -306,9 +346,9 @@ export function ArcOverviewGraph({
   };
 
   const { base, placeholder } = useMemo(() => {
-    const officialRects = [...basePositions.values()].map((p) => ({ ...p, w: W, h: H }));
-    const draftRects = [...draftPositions.values()].map((p) => ({ ...p, w: W, h: H }));
-    const all = [...basePositions.values()];
+    const officialRects = [...allOfficialPositions.values()].map((p) => ({ ...p, w: W, h: H }));
+    const draftRects = [...draftPositionsAll.values()].map((p) => ({ ...p, w: W, h: H }));
+    const all = [...allOfficialPositions.values()];
     const right = all.length ? Math.max(...all.map((p) => p.x)) : 0;
     const bottom = all.length ? Math.max(...all.map((p) => p.y)) : 0;
     const top = all.length ? Math.min(...all.map((p) => p.y)) : 0;
@@ -319,8 +359,8 @@ export function ArcOverviewGraph({
     const rects = [
       ...officialRects,
       ...draftRects,
-      ...(showOfficial ? [{ ...ph, w: W, h: PH_H }] : []),
-      ...(showDraftArcs && onCreateDraftArc ? [{ ...draftPlaceholder, w: W, h: PH_H }] : []),
+      { ...ph, w: W, h: PH_H },
+      ...(onCreateDraftArc ? [{ ...draftPlaceholder, w: W, h: PH_H }] : []),
     ];
 
     if (rects.length === 0) {
@@ -329,7 +369,7 @@ export function ArcOverviewGraph({
         placeholder: { x: 0, y: 0 },
       };
     }
-    const pad = 170;
+    const pad = vertical ? 50 : 170;
     const minX = Math.min(...rects.map((r) => r.x)) - pad;
     const maxX = Math.max(...rects.map((r) => r.x + r.w)) + pad;
     const minY = Math.min(...rects.map((r) => r.y)) - pad;
@@ -339,7 +379,7 @@ export function ArcOverviewGraph({
       ? { ...full, h: Math.min(full.h, full.w * 2.3) }
       : { ...full, w: Math.min(full.w, full.h * 2.9) };
     return { base: cropped, placeholder: ph };
-  }, [basePositions, draftPositions, draftPlaceholder, vertical, showOfficial, showDraftArcs, onCreateDraftArc]);
+  }, [allOfficialPositions, draftPositionsAll, draftPlaceholder, vertical, onCreateDraftArc]);
 
   const edges = useMemo(() => {
     if (!showOfficial) return [];
@@ -380,7 +420,7 @@ export function ArcOverviewGraph({
 
   return (
     <GraphCanvas
-      key={`overview-${vertical ? 'v' : 'h'}-${visibleArcs.length}-${visibleDraftArcs.length}-${showOfficial ? '1' : '0'}-${showDraftArcs ? '1' : '0'}`}
+      key={`overview-${vertical ? 'v' : 'h'}-${arcs.length}-${draftArcs.length}`}
       base={base}
       ariaLabel="Arcs narratifs du roman et leurs relations"
       onBackgroundClick={onBackgroundClick}
@@ -392,7 +432,8 @@ export function ArcOverviewGraph({
           id: number,
           pos: Placed,
         ) => {
-          if (linkMode) return;
+          // Mobile : on ne déplace que si un stockage local est fourni (jamais les positions partagées du serveur).
+          if (linkMode || (vertical && !onCommitLocalPosition)) return;
           event.stopPropagation();
           event.currentTarget.setPointerCapture(event.pointerId);
           const p = toGraph(event.clientX, event.clientY);
@@ -405,6 +446,7 @@ export function ArcOverviewGraph({
             offX: p.x - pos.x,
             offY: p.y - pos.y,
             moved: false,
+            threshold: event.pointerType === 'touch' ? 10 : DRAG_PX,
           };
           suppressClick.current = false;
         };
@@ -412,7 +454,7 @@ export function ArcOverviewGraph({
         const moveDrag = (event: ReactPointerEvent<SVGGElement>) => {
           const d = dragRef.current;
           if (!d || d.pointerId !== event.pointerId) return;
-          if (!d.moved && Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < DRAG_PX) return;
+          if (!d.moved && Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < d.threshold) return;
           d.moved = true;
           const p = toGraph(event.clientX, event.clientY);
           setLive({ kind: d.kind, id: d.id, x: snap(p.x - d.offX), y: snap(p.y - d.offY) });
@@ -427,6 +469,12 @@ export function ArcOverviewGraph({
           suppressClick.current = true;
           const p = toGraph(event.clientX, event.clientY);
           const nextPos = { x: snap(p.x - d.offX), y: snap(p.y - d.offY) };
+
+          if (vertical && onCommitLocalPosition) {
+            onCommitLocalPosition(`${d.kind === 'official' ? 'arc' : 'darc'}:${d.id}`, nextPos);
+            setLive(null);
+            return;
+          }
 
           if (d.kind === 'official') {
             const snapshot: Record<number, { x: number; y: number }> = {};
@@ -622,6 +670,7 @@ export function ArcOverviewGraph({
                   tabIndex={0}
                   aria-label={`Arc ${arc.name} : ${count} chapitre${count > 1 ? 's' : ''}. ${linkMode ? 'Relier cet arc' : 'Voir les chapitres'}`}
                   className={`group outline-none ${linkMode ? 'cursor-crosshair' : isLive ? 'cursor-grabbing' : 'cursor-grab'}`}
+                  style={{ touchAction: 'none' }}
                   onPointerDown={(e) => startDrag(e, 'official', arc.id, pos)}
                   onPointerMove={moveDrag}
                   onPointerUp={endDrag}
@@ -674,6 +723,7 @@ export function ArcOverviewGraph({
                     role="img"
                     aria-label={`Glisser vers un autre arc pour les relier (${meta.label})`}
                     className="cursor-crosshair"
+                    style={{ touchAction: 'none' }}
                     onPointerDown={(e) => startLink(e, arc.id, 'official')}
                     onPointerMove={moveLink}
                     onPointerUp={endLink}
@@ -751,6 +801,7 @@ export function ArcOverviewGraph({
                       tabIndex={0}
                       aria-label={`Brouillon d’arc ${dArc.name} : cliquer pour voir ses éléments, glisser pour déplacer`}
                       className={`group outline-none ${linkMode ? 'cursor-crosshair' : isLive ? 'cursor-grabbing' : 'cursor-grab'}`}
+                      style={{ touchAction: 'none' }}
                       onPointerDown={(e) => startDrag(e, 'draft', dArc.id, pos)}
                       onPointerMove={moveDrag}
                       onPointerUp={endDrag}
@@ -833,6 +884,7 @@ export function ArcOverviewGraph({
                         role="img"
                         aria-label={`Glisser vers un autre arc pour les relier (${meta.label})`}
                         className="cursor-crosshair"
+                        style={{ touchAction: 'none' }}
                         onPointerDown={(e) => startLink(e, dArc.id, 'draft')}
                         onPointerMove={moveLink}
                         onPointerUp={endLink}

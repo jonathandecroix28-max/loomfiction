@@ -4,6 +4,7 @@ import {
   IconAdd,
   IconAttach,
   IconBack,
+  IconBook,
   IconDelete,
   IconEdit,
   IconHistory,
@@ -28,6 +29,12 @@ interface Props {
   arcLinks: ArcLink[];
   focusArc: Arc | null;
   focusDraftArc?: DraftArc | null;
+  draftItemCount?: number;
+  showSheets?: boolean;
+  sheetCount?: number;
+  onToggleSheets?: () => void;
+  hasManualLayout?: boolean;
+  onResetLayout?: () => void;
   linkMode: boolean;
   linkType: ArcLinkType;
   manualLayout: boolean;
@@ -55,6 +62,12 @@ export function ArcToolbar({
   arcLinks,
   focusArc,
   focusDraftArc = null,
+  draftItemCount = 0,
+  showSheets = false,
+  sheetCount = 0,
+  onToggleSheets,
+  hasManualLayout = false,
+  onResetLayout,
   linkMode,
   linkType,
   manualLayout,
@@ -100,9 +113,31 @@ export function ArcToolbar({
             <h2 className="truncate font-display text-base font-bold text-slate-100">
               {focusDraftArc.name}
             </h2>
+            <span className="shrink-0 text-xs text-slate-400">
+              {draftItemCount} élément{draftItemCount > 1 ? 's' : ''}
+            </span>
           </div>
 
           <div className="flex items-center gap-1.5">
+            {onResetLayout && hasManualLayout && (
+              <ActionButton
+                icon={IconSync}
+                label="Replacer"
+                tone="ghost"
+                title="Remettre les éléments à leur place automatique"
+                onClick={onResetLayout}
+              />
+            )}
+            {onToggleSheets && (
+              <ActionButton
+                icon={IconBook}
+                label={`Fiches${sheetCount > 0 ? ` (${sheetCount})` : ''}`}
+                tone={showSheets ? 'active' : 'secondary'}
+                aria-pressed={showSheets}
+                title="Afficher ou masquer le plan des fiches"
+                onClick={onToggleSheets}
+              />
+            )}
             {onEditDraftArc && (
               <ActionButton icon={IconEdit} label="Modifier" tone="ghost" onClick={onEditDraftArc} />
             )}
@@ -127,7 +162,7 @@ export function ArcToolbar({
 
   if (!focusArc) {
     return (
-      <section aria-label="Arcs narratifs" className="shrink-0 space-y-2 border-b border-amber-900/30 bg-[var(--c-page)]/95 px-3 py-2 font-sans sm:px-6">
+      <section aria-label="Arcs narratifs" className="shrink-0 space-y-2 border-b border-amber-900/30 bg-[#221814]/95 px-3 py-2 font-sans sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-amber-200/60">
             {arcs.length === 0
@@ -258,7 +293,7 @@ export function ArcToolbar({
   return (
     <section
       aria-label={`Arc ${focusArc.name}`}
-      className="shrink-0 border-b border-amber-900/30 bg-[var(--c-page)]/95 px-3 py-2 font-sans sm:px-6"
+      className="shrink-0 border-b border-amber-900/30 bg-[#221814]/95 px-3 py-2 font-sans sm:px-6"
       style={{ borderBottomColor: focusArc.color }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -272,6 +307,25 @@ export function ArcToolbar({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {onResetLayout && hasManualLayout && (
+            <ActionButton
+              icon={IconSync}
+              label="Replacer"
+              tone="ghost"
+              title="Remettre les éléments à leur place automatique"
+              onClick={onResetLayout}
+            />
+          )}
+          {onToggleSheets && (
+            <ActionButton
+              icon={IconBook}
+              label={`Fiches${sheetCount > 0 ? ` (${sheetCount})` : ''}`}
+              tone={showSheets ? 'active' : 'secondary'}
+              aria-pressed={showSheets}
+              title="Afficher ou masquer le plan des fiches"
+              onClick={onToggleSheets}
+            />
+          )}
           <ActionButton
             icon={IconList}
             label="Chapitres de l’arc"
