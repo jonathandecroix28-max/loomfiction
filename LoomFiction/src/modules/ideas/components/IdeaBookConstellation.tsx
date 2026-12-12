@@ -24,7 +24,7 @@ const shorten = (text: string, max: number) => (text.length > max ? `${text.slic
 
 interface PlacedNode {
   key: string;
-  book: BookResponse | null; // null = « Sans roman »
+  book: BookResponse | null;
   count: number;
   x: number;
   y: number;

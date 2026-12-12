@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import { useIdeas } from '../hooks/useIdeas';
 import { useDeleteIdea } from '../hooks/useDeleteIdea';
@@ -9,6 +10,8 @@ import { useQuickCompose } from '../hooks/useQuickCompose';
 import { useCategories } from '../../categories/hooks/useCategories';
 import { useSheets } from '../../sheets/hooks/useSheets';
 import { offlineBookService } from '../../../services/offlineBookService';
+import { offlineSheetService } from '../../../services/offlineSheetService';
+import { offlineSheetVersionService } from '../../../services/offlineSheetVersionService';
 import { plural } from '../utils/sheetText';
 
 import type { IdeaResponse } from '../../../types/idea';
@@ -25,7 +28,7 @@ import { ImportSheetPanel } from '../../sheets/components/ImportSheetPanel';
 import { ExportSheetsModal } from '../../sheets/components/ExportSheetsModal';
 import { useConfirm, useToast } from '../../../components/feedback/FeedbackProvider';
 import { notifyDataChanged, useDataChanged } from '../../../hooks/useDataChanged';
-import { IconAdd, IconBack } from '../../../components/icons';
+import { IconAdd, IconBack, IconSheet, IconIdea, IconLayers } from '../../../components/icons';
 import { ActionButton } from '../../../components/ActionButton';
 
 import { IdeasHeader, type DrawerMode } from '../components/IdeasHeader';
@@ -37,12 +40,13 @@ import { FreeNotesDrawer } from '../components/FreeNotesDrawer';
 import { CategoriesDrawer } from '../components/CategoriesDrawer';
 import { IdeaBookConstellation } from '../components/IdeaBookConstellation';
 
-/** Niveau de navigation : constellation de romans → graphe des fiches d'un roman (ou des fiches sans roman). */
 type Scope = { kind: 'books' } | { kind: 'book'; bookId: number } | { kind: 'orphans' };
 
 const IMMERSIVE_KEY = 'loomfiction:ideas-immersive';
 
-/** Plein écran du graphe : mémorisé ; au premier passage, activé d’office sur téléphone. */
+/** Sous le breakpoint `lg`, la saisie rapide est une feuille ; au-dessus, une barre en ligne. */
+const isCompactViewport = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches;
+
 function readImmersive(): boolean {
   try {
     const saved = localStorage.getItem(IMMERSIVE_KEY);
@@ -56,6 +60,7 @@ function readImmersive(): boolean {
 export function IdeasPage() {
   const confirm = useConfirm();
   const toast = useToast();
+  const navigate = useNavigate();
 
   const { ideas, setIdeas, isLoading, error, refreshIdeas } = useIdeas(null);
   const { deleteIdea } = useDeleteIdea();
@@ -80,6 +85,7 @@ export function IdeasPage() {
   const [isManageCategoriesOpen, setIsManageCategoriesOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [immersive, setImmersive] = useState(readImmersive);
+  const [composeOpen, setComposeOpen] = useState(false);
 
   const toggleImmersive = useCallback(() => {
     const next = !immersive;
@@ -123,11 +129,11 @@ export function IdeasPage() {
     notifyDataChanged('ideas-loom');
   }, [refreshIdeas, refreshSheets]);
 
-  /** Change de niveau et garde le filtre « roman » des tiroirs aligné sur le graphe. */
   const goTo = useCallback(
     (next: Scope) => {
       closeEditor();
       setDrawer('none');
+      setComposeOpen(false);
       setSheetToAttach(null);
       setIdeaToAttach(null);
       setSelectedSheetId(null);
@@ -137,7 +143,6 @@ export function IdeasPage() {
     [closeEditor, setSelectedBookId],
   );
 
-  // Le sélecteur de roman de IdeasHeader passe aussi par goTo : le titre et le graphe ne dérivent jamais.
   const handleBookChange = useCallback(
     (value: BookFilter) => {
       if (value === 'all') goTo({ kind: 'books' });
@@ -147,7 +152,6 @@ export function IdeasPage() {
     [goTo],
   );
 
-  // Fiches par roman, avec le même critère que SheetNetwork (idea.bookId ; null = sans roman).
   const sheetsByBook = useMemo(() => {
     const map = new Map<number | null, Set<number>>();
     for (const idea of ideas) {
@@ -234,23 +238,32 @@ export function IdeasPage() {
     [closeEditor, selectedCategoryId, setSelectedCategoryId],
   );
 
+  /** Ouvre la saisie rapide : feuille sur mobile, barre en ligne (ré-affichée si besoin) sur desktop. */
+  const openCompose = useCallback(() => {
+    if (isCompactViewport()) {
+      setComposeOpen(true);
+      return;
+    }
+    if (immersive) toggleImmersive();
+    requestAnimationFrame(() => compose.focusTitle());
+  }, [immersive, toggleImmersive, compose]);
+
   const handlePlaceholderClick = useCallback(
     (target: NetworkPlaceholderTarget) => {
       if (target.kind === 'category') {
         compose.setKind('category');
-        compose.focusTitle();
-        return;
+      } else {
+        if (target.categoryId != null) {
+          compose.setCategoryId(target.categoryId);
+          setSelectedCategoryId(target.categoryId);
+        } else if (categories[0]?.id != null) {
+          compose.setCategoryId(categories[0].id);
+        }
+        compose.setKind('sheet');
       }
-      if (target.categoryId != null) {
-        compose.setCategoryId(target.categoryId);
-        setSelectedCategoryId(target.categoryId);
-      } else if (categories[0]?.id != null) {
-        compose.setCategoryId(categories[0].id);
-      }
-      compose.setKind('sheet');
-      compose.focusTitle();
+      openCompose();
     },
-    [categories, compose, setSelectedCategoryId],
+    [categories, compose, setSelectedCategoryId, openCompose],
   );
 
   const handleCreateCategory = async (data: CategoryUpsertRequest) => {
@@ -283,6 +296,56 @@ export function IdeasPage() {
     }
   };
 
+  /** Supprime une fiche et toutes ses duites (après confirmation). */
+  const handleDeleteSheet = async (sheetId: number) => {
+    const target = sheets.find((sh) => sh.id === sheetId);
+    if (!target) return;
+    const sheetCards = cardsBySheet.get(sheetId) ?? [];
+
+    const ok = await confirm({
+      title: `Supprimer « ${target.name} » ?`,
+      message:
+        sheetCards.length > 0
+          ? `La fiche et ses ${sheetCards.length} ${sheetCards.length > 1 ? 'duites seront supprimées' : 'duite sera supprimée'} définitivement. Cette action est irréversible.`
+          : 'Cette action est irréversible.',
+      confirmLabel: 'Supprimer',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    try {
+      for (const card of sheetCards) {
+        if (!(await deleteIdea(card.id))) throw new Error(`Duite ${card.id} non supprimée`);
+      }
+      await offlineSheetService.remove(sheetId);
+      if (editor.activeSheet?.id === sheetId) closeEditor();
+      if (sheetToAttach?.id === sheetId) setSheetToAttach(null);
+      await refreshAll();
+      notifyDataChanged('ideas-loom');
+      toast.success('Fiche supprimée');
+    } catch (err) {
+      console.error('Erreur lors de la suppression de la fiche :', err);
+      await refreshAll();
+      toast.error('Impossible de supprimer entièrement la fiche.');
+    }
+  };
+
+  const handleOpenSheetFullPage = (sheet: SheetResponse) => navigate(`/ideas/fiches/${sheet.id}`);
+
+  const handleVersionSheet = async (sheet: SheetResponse) => {
+    try {
+      await offlineSheetVersionService.createFromSheet(
+        { id: sheet.id, name: sheet.name },
+        cardsBySheet.get(sheet.id) ?? [],
+      );
+      notifyDataChanged('ideas-loom');
+      toast.success(`Version de « ${sheet.name} » enregistrée`);
+    } catch (err) {
+      console.error('Erreur lors de la création de la version :', err);
+      toast.error('Impossible d’enregistrer une version.');
+    }
+  };
+
   const handleImported = async (imported: SheetResponse[], { failed }: { failed: number }) => {
     await refreshAll();
     if (imported.length === 1 && failed === 0) {
@@ -311,32 +374,40 @@ export function IdeasPage() {
 
   return (
     <div className="relative flex h-[calc(100dvh-var(--nav-top,0px)-var(--nav-bottom,0px))] w-full flex-col overflow-hidden bg-[#1c1411] font-serif text-[#fcf9f2]">
-      {inGraph && immersive ? null : inGraph ? (
-        <>
-          <IdeasHeader
-            books={books}
-            selectedBookId={selectedBookId}
-            onBookChange={handleBookChange}
-            drawer={drawer}
-            onToggleDrawer={toggleDrawer}
-            sheetsCount={filters.filteredSheets.length}
-            notesCount={filters.filteredFreeIdeas.length}
-            categoriesCount={categories.length}
-            canImport={categories.length > 0}
-            canExport={sheets.length > 0}
-            onNewSheet={() => startNewSheet()}
-            onNewNote={openNewNote}
-            onExport={() => setIsExportOpen(true)}
-          />
+      {inGraph && !immersive && (
+        <IdeasHeader
+          books={books}
+          selectedBookId={selectedBookId}
+          scopeTitle={scopeTitle}
+          sheetCountOf={sheetCountOf}
+          orphanCount={orphanCount}
+          onBookChange={handleBookChange}
+          onBack={() => goTo({ kind: 'books' })}
+          drawer={drawer}
+          onToggleDrawer={toggleDrawer}
+          sheetsCount={filters.filteredSheets.length}
+          notesCount={filters.filteredFreeIdeas.length}
+          categoriesCount={categories.length}
+          canImport={categories.length > 0}
+          canExport={sheets.length > 0}
+          onNewSheet={() => startNewSheet()}
+          onNewNote={openNewNote}
+          onOpenCompose={openCompose}
+          onExport={() => setIsExportOpen(true)}
+        />
+      )}
 
-          <div className="flex shrink-0 items-center gap-2 border-b border-amber-900/25 bg-neutral-950/70 px-3 py-1.5 font-sans sm:px-6">
-            <ActionButton icon={IconBack} label="Romans" tone="ghost" onClick={() => goTo({ kind: 'books' })} />
-            <span className="min-w-0 truncate text-sm text-amber-100">{scopeTitle}</span>
-          </div>
+      {inGraph && (
+        <QuickComposeBar
+          compose={compose}
+          categories={categories}
+          open={composeOpen}
+          onOpenChange={setComposeOpen}
+          inline={!immersive}
+        />
+      )}
 
-          <QuickComposeBar compose={compose} categories={categories} />
-        </>
-      ) : (
+      {!inGraph && (
         <header className="z-20 shrink-0 border-b border-amber-900/35 bg-neutral-950/90 px-3 py-2 backdrop-blur-xs sm:px-6 sm:py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="min-w-0">
@@ -378,6 +449,39 @@ export function IdeasPage() {
             onArcClick={handleArcClick}
             onPlaceholderClick={handlePlaceholderClick}
             onOpenSheet={(id) => openSheetInDrawer(id)}
+            onDeleteSheet={(id) => void handleDeleteSheet(id)}
+            shortcuts={
+              immersive
+                ? [
+                    { key: 'back', label: 'Retour aux romans', icon: IconBack, onClick: () => goTo({ kind: 'books' }) },
+                    { key: 'compose', label: 'Ajouter', icon: IconAdd, onClick: openCompose },
+                    {
+                      key: 'sheets',
+                      label: 'Fiches',
+                      icon: IconSheet,
+                      count: filters.filteredSheets.length,
+                      active: drawer === 'sheets',
+                      onClick: () => toggleDrawer('sheets'),
+                    },
+                    {
+                      key: 'notes',
+                      label: 'Notes libres',
+                      icon: IconIdea,
+                      count: filters.filteredFreeIdeas.length,
+                      active: drawer === 'notes',
+                      onClick: () => toggleDrawer('notes'),
+                    },
+                    {
+                      key: 'categories',
+                      label: 'Fils',
+                      icon: IconLayers,
+                      count: categories.length,
+                      active: drawer === 'categories',
+                      onClick: () => toggleDrawer('categories'),
+                    },
+                  ]
+                : undefined
+            }
           />
         )}
 
@@ -421,6 +525,9 @@ export function IdeasPage() {
                 onChangeNewSheetCategory={setNewSheetCategory}
                 onStartNewSheet={() => startNewSheet()}
                 onOpenSheet={openSheetInDrawer}
+                onOpenFullPage={handleOpenSheetFullPage}
+                onVersionSheet={(sheet) => void handleVersionSheet(sheet)}
+                onDeleteSheet={(sheet) => void handleDeleteSheet(sheet.id)}
                 onAttach={setSheetToAttach}
                 detecting={editor.detecting}
                 onDetectAll={() => void editor.detectMentions()}

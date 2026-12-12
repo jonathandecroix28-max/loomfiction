@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
 import type { SheetResponse } from '../../../types/sheet';
 import type { IdeaResponse } from '../../../types/idea';
 import type { BookResponse } from '../../../types/book';
@@ -12,6 +11,7 @@ import type { CategoryFilter } from '../hooks/useIdeasFilters';
 import { plural } from '../utils/sheetText';
 import { ActionButton } from './ActionButton';
 import { DrawerHeader } from './Drawer';
+import { SheetSwipeRow } from './SheetSwipeRow';
 import { SCROLL_AREA } from './styles';
 
 interface Props {
@@ -29,11 +29,13 @@ interface Props {
   onChangeNewSheetCategory: (category: CategoryResponse | null) => void;
   onStartNewSheet: () => void;
   onOpenSheet: (id: number, sheet?: SheetResponse) => void;
+  onOpenFullPage: (sheet: SheetResponse) => void;
+  onVersionSheet: (sheet: SheetResponse) => void;
+  onDeleteSheet: (sheet: SheetResponse) => void;
   onAttach: (sheet: SheetResponse) => void;
   detecting: boolean;
   onDetectAll: () => void;
   onClose: () => void;
-  /** Panneau « rattacher des notes » affiché en tête de liste. */
   attachPanel?: ReactNode;
 }
 
@@ -59,14 +61,15 @@ export function SheetListPane({
   onChangeNewSheetCategory,
   onStartNewSheet,
   onOpenSheet,
+  onOpenFullPage,
+  onVersionSheet,
+  onDeleteSheet,
   onAttach,
   detecting,
   onDetectAll,
   onClose,
   attachPanel,
 }: Props) {
-  const navigate = useNavigate();
-
   return (
     <>
       <DrawerHeader
@@ -151,19 +154,26 @@ export function SheetListPane({
 
             return (
               <div key={sheet.id} className="space-y-1">
-                <SheetCard
+                <SheetSwipeRow
                   sheet={sheet}
-                  color={cat?.color || '#d97706'}
-                  total={cards.length}
-                  filled={cards.filter((card) => card.description?.trim()).length}
-                  bookTitle={bookLabel}
-                  onSelect={(clicked) => onOpenSheet(clicked.id, clicked)}
-                  onAttach={() => onAttach(sheet)}
-                />
+                  onOpenFullPage={onOpenFullPage}
+                  onVersion={onVersionSheet}
+                  onDelete={onDeleteSheet}
+                >
+                  <SheetCard
+                    sheet={sheet}
+                    color={cat?.color || '#d97706'}
+                    total={cards.length}
+                    filled={cards.filter((card) => card.description?.trim()).length}
+                    bookTitle={bookLabel}
+                    onSelect={(clicked) => onOpenSheet(clicked.id, clicked)}
+                    onAttach={() => onAttach(sheet)}
+                  />
+                </SheetSwipeRow>
                 <div className="flex justify-end px-1 font-sans">
                   <button
                     type="button"
-                    onClick={() => navigate(`/ideas/fiches/${sheet.id}`)}
+                    onClick={() => onOpenFullPage(sheet)}
                     className="inline-flex min-h-9 cursor-pointer items-center gap-1 text-[11px] text-amber-300/75 hover:text-amber-100 sm:min-h-0"
                   >
                     Ouvrir en page complète

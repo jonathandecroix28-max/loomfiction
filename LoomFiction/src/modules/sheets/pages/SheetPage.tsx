@@ -160,6 +160,7 @@ export function SheetPage() {
   const [savingVersion, setSavingVersion] = useState(false);
   const [versionToInspect, setVersionToInspect] = useState<SheetVersion | null>(null);
   const [restoringVersion, setRestoringVersion] = useState(false);
+  const [deletingSheet, setDeletingSheet] = useState(false);
 
   const [isExplorerOpen, setIsExplorerOpen] = useExplorerOpen();
 
@@ -358,6 +359,46 @@ export function SheetPage() {
     } catch (err) {
       console.error('Erreur lors de la suppression :', err);
       toast.error('Impossible de supprimer la duite.');
+    }
+  };
+
+  /** Supprime une fiche (par défaut la fiche courante) et toutes ses duites. */
+  const handleDeleteSheet = async (targetId: number = numericSheetId) => {
+    const target = sheets.find((s) => s.id === targetId);
+    if (!target || deletingSheet) return;
+
+    let targetCards: IdeaResponse[] = cards;
+    if (targetId !== numericSheetId) {
+      const allIdeas = await offlineIdeaService.getAll();
+      targetCards = (allIdeas || []).filter((idea) => idea.sheetId === targetId);
+    }
+
+    const confirmed = await confirm({
+      title: `Supprimer « ${target.name} » ?`,
+      message:
+        targetCards.length > 0
+          ? `La fiche et ses ${targetCards.length} ${targetCards.length > 1 ? 'duites seront supprimées' : 'duite sera supprimée'} définitivement. Cette action est irréversible.`
+          : 'Cette action est irréversible.',
+      confirmLabel: 'Supprimer',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    setDeletingSheet(true);
+    try {
+      for (const card of targetCards) {
+        await offlineIdeaService.remove(card.id);
+      }
+      await offlineSheetService.remove(targetId);
+      await refreshSheets();
+      notifyDataChanged('sheet-page');
+      toast.success('Fiche supprimée');
+      if (targetId === numericSheetId) navigate('/ideas');
+    } catch (err) {
+      console.error('Erreur lors de la suppression de la fiche :', err);
+      toast.error('Impossible de supprimer la fiche.');
+    } finally {
+      setDeletingSheet(false);
     }
   };
 
@@ -588,42 +629,6 @@ export function SheetPage() {
               </div>
 
               <div className="flex shrink-0 items-center gap-2 font-sans">
-                <div className="flex rounded-xl border border-amber-900/40 bg-neutral-900 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('cards')}
-                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      viewMode === 'cards'
-                        ? 'bg-amber-700 text-amber-50 shadow-sm'
-                        : 'text-amber-200/70 hover:text-amber-100'
-                    }`}
-                  >
-                    Duite
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('document')}
-                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      viewMode === 'document'
-                        ? 'bg-amber-700 text-amber-50 shadow-sm'
-                        : 'text-amber-200/70 hover:text-amber-100'
-                    }`}
-                  >
-                    Étoffe
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('network')}
-                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      viewMode === 'network'
-                        ? 'bg-amber-700 text-amber-50 shadow-sm'
-                        : 'text-amber-200/70 hover:text-amber-100'
-                    }`}
-                  >
-                    Réseau
-                  </button>
-                </div>
-
                 {viewMode === 'cards' && (
                   <>
                     <button
@@ -680,6 +685,16 @@ export function SheetPage() {
 
                     <button
                       type="button"
+                      onClick={() => void handleDeleteSheet()}
+                      disabled={deletingSheet}
+                      className="touch-target hidden cursor-pointer items-center gap-1.5 rounded-xl border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs font-medium text-red-300 transition hover:bg-red-900/50 disabled:opacity-50 md:inline-flex"
+                    >
+                      <IconClose className="size-3.5" />
+                      <span>Supprimer</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         setIsConfigOpen(false);
                         setIsAttachNotesOpen(false);
@@ -727,6 +742,13 @@ export function SheetPage() {
                           disabled: savingVersion,
                           onSelect: () => void handleCreateVersion(),
                         },
+                        {
+                          key: 'delete',
+                          label: deletingSheet ? 'Suppression…' : 'Supprimer la fiche',
+                          icon: IconClose,
+                          disabled: deletingSheet,
+                          onSelect: () => void handleDeleteSheet(),
+                        },
                       ]}
                     />
                   </>
@@ -742,6 +764,38 @@ export function SheetPage() {
                     <span>Imprimer</span>
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* Rangée dédiée : le sélecteur de vue reste à la même place quel que soit l'onglet */}
+            <div className="mx-auto mt-2.5 max-w-5xl font-sans">
+              <div
+                role="tablist"
+                aria-label="Mode d’affichage de la fiche"
+                className="grid w-full grid-cols-3 gap-0.5 rounded-xl border border-amber-900/40 bg-neutral-900 p-0.5 sm:w-80"
+              >
+                {(
+                  [
+                    ['cards', 'Duite'],
+                    ['document', 'Étoffe'],
+                    ['network', 'Réseau'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === mode}
+                    onClick={() => setViewMode(mode)}
+                    className={`touch-target cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      viewMode === mode
+                        ? 'bg-amber-700 text-amber-50 shadow-sm'
+                        : 'text-amber-200/70 hover:text-amber-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
           </header>
@@ -815,6 +869,7 @@ export function SheetPage() {
               onOpenSheet={(targetId) => navigate(`/ideas/fiches/${targetId}`)}
               isImmersive={isNetworkImmersive}
               onToggleImmersive={() => setIsNetworkImmersive((v) => !v)}
+              onDeleteSheet={(id) => void handleDeleteSheet(id)}
             />
           ) : viewMode === 'document' ? (
             <SheetDocument sheet={sheet} category={category} cards={cards} />

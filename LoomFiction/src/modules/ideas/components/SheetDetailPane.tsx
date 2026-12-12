@@ -23,7 +23,6 @@ interface Props {
   onClose: () => void;
   onAttachNotes: (sheet: SheetResponse) => void;
   onDeleteCard: (ideaId: number) => void;
-  /** Panneau « lier des notes » affiché en tête. */
   attachPanel?: ReactNode;
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { ComponentType, PointerEvent as ReactPointerEvent } from 'react';
 
 import { useSheets } from '../hooks/useSheets';
 import { useIdeas } from '../../ideas/hooks/useIdeas';
@@ -13,6 +13,15 @@ export type NetworkPlaceholderTarget =
   | { kind: 'category' }
   | { kind: 'sheet'; categoryId: number | null };
 
+export interface NetworkShortcut {
+  key: string;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  count?: number;
+  active?: boolean;
+  onClick: () => void;
+}
+
 interface SheetNetworkProps {
   currentSheetId: number | null;
   bookId?: number | null;
@@ -24,6 +33,10 @@ interface SheetNetworkProps {
   onToggleImmersive?: () => void;
   /** Masque le menu « roman » interne quand la page parente gère déjà le choix du roman. */
   hideBookPicker?: boolean;
+  /** Raccourcis affichés dans la colonne flottante (utile quand l'en-tête est masqué). */
+  shortcuts?: NetworkShortcut[];
+  /** Si fournie, le panneau de la fiche sélectionnée propose un bouton « Supprimer la fiche ». */
+  onDeleteSheet?: (sheetId: number) => void;
 }
 
 type Pos = { x: number; y: number; r: number; lane: string };
@@ -152,6 +165,18 @@ const CSS = `
 .sn-draw{stroke-dasharray:1;animation:sn-draw .6s ease-out both}
 .sn-slide{animation:sn-slide .3s ease-out both}
 .sn-hint{animation:sn-hint 9s ease forwards}
+/* Filtres : couleurs pilotées par le thème, sans palette sombre imposée. */
+.sn-filters{color:var(--c-text,inherit)}
+.sn-filters .sn-filter-panel{background:var(--c-surface,var(--c-page));color:var(--c-text,inherit);border-color:var(--c-border,color-mix(in srgb,var(--c-text) 16%,transparent))}
+.sn-filters .sn-filter-muted{color:var(--c-text-2,var(--c-text,inherit))}
+.sn-filters [class*="text-amber"]{color:var(--c-text-2,var(--c-text,inherit))}
+.sn-filters [class*="bg-neutral"]{background:var(--c-surface,var(--c-page))}
+.sn-filters [class*="border-amber"]{border-color:var(--c-border,color-mix(in srgb,var(--c-text) 18%,transparent))}
+.sn-filters button[aria-pressed="true"],.sn-filters .sn-filter-active{background:var(--c-a400,var(--c-heading));color:var(--c-page,#fff);border-color:var(--c-a400,var(--c-heading))}
+.sn-filters .sn-filter-control{background:var(--c-page,var(--c-surface));color:var(--c-text,inherit);border-color:var(--c-border,color-mix(in srgb,var(--c-text) 18%,transparent))}
+.sn-filters .sn-filter-active{background:var(--c-a400,var(--c-heading));color:var(--c-page,#fff);border-color:var(--c-a400,var(--c-heading))}
+.sn-filters .sn-filter-panel button:focus-visible,.sn-filters input:focus-visible,.sn-filters select:focus-visible{outline:2px solid var(--c-a400,var(--c-heading));outline-offset:2px}
+@media(max-width:639px){.sn-filters .sn-filter-panel{max-height:min(62dvh,520px)}.sn-filters .sn-filter-options{gap:.4rem}.sn-filters .sn-filter-option{min-height:40px;padding:.45rem .7rem;font-size:.8rem}}
 .wv-far .wv-label:not(.wv-keep){display:none}
 .wv-mid .wv-label:not(.wv-keep):not(.wv-hub){display:none}
 @media (prefers-reduced-motion: reduce){
@@ -175,6 +200,8 @@ export function SheetNetwork({
   isImmersive = false,
   onToggleImmersive,
   hideBookPicker = false,
+  shortcuts = [],
+  onDeleteSheet,
 }: SheetNetworkProps) {
   const { sheets, refreshSheets } = useSheets();
   const { ideas, isLoading, refreshIdeas } = useIdeas(null);
@@ -1265,7 +1292,7 @@ export function SheetNetwork({
         </p>
       )}
 
-      <div className="absolute left-3 right-16 top-[max(0.75rem,env(safe-area-inset-top))] flex max-w-2xl flex-col gap-2">
+      <div className="sn-filters absolute left-3 right-16 top-[max(0.75rem,env(safe-area-inset-top))] flex max-w-2xl flex-col gap-2">
         {bookOptions.length > 1 && !hideBookPicker && (
           <select
             value={activeBook === null ? 'none' : String(activeBook)}
@@ -1362,18 +1389,18 @@ export function SheetNetwork({
       </div>
 
       {showFilters && (
-        <div className="absolute inset-0 z-30 sm:hidden" role="dialog" aria-modal="true" aria-label="Filtres du réseau">
+        <div className="sn-filters absolute inset-0 z-30 sm:hidden" role="dialog" aria-modal="true" aria-label="Filtres du réseau">
           <button
             type="button"
             aria-label="Fermer les filtres"
             onClick={() => setShowFilters(false)}
             className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-[2px]"
           />
-          <div className="sn-slide absolute inset-x-0 bottom-0 flex max-h-[82dvh] flex-col rounded-t-3xl border-t border-amber-900/40 bg-neutral-950 shadow-2xl">
+          <div className="sn-slide sn-filter-panel absolute inset-x-0 bottom-0 flex max-h-[62dvh] flex-col rounded-t-2xl border-t shadow-2xl">
             <div className="flex shrink-0 flex-col items-center pt-2" aria-hidden="true">
               <span className="h-1 w-10 rounded-full bg-amber-200/20" />
             </div>
-            <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-3">
+            <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-2">
               <h2 className="font-serif text-lg font-bold text-amber-100">Filtres</h2>
               <button
                 type="button"
@@ -1385,7 +1412,7 @@ export function SheetNetwork({
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pb-4">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-3">
               {bookOptions.length > 1 && !hideBookPicker && (
                 <section>
                   <h3 className="mb-2 text-[11px] uppercase tracking-[0.15em] text-amber-200/50">Roman</h3>
@@ -1393,7 +1420,7 @@ export function SheetNetwork({
                     value={activeBook === null ? 'none' : String(activeBook)}
                     onChange={(event) => changeBook(event.target.value === 'none' ? null : Number(event.target.value))}
                     aria-label="Roman affiché"
-                    className="min-h-12 w-full cursor-pointer rounded-xl border border-amber-900/40 bg-neutral-900 px-3 text-base text-amber-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    className="sn-filter-control min-h-10 w-full cursor-pointer rounded-xl border px-3 text-sm focus:outline-none"
                   >
                     {bookOptions.map((id) => (
                       <option key={id ?? 'none'} value={id === null ? 'none' : String(id)}>
@@ -1418,7 +1445,7 @@ export function SheetNetwork({
                   checked={strongOnly}
                   onChange={() => setStrongOnly((value) => !value)}
                 />
-                <div className="flex min-h-14 items-center gap-3 rounded-xl border border-amber-900/30 bg-neutral-900/70 px-3 py-2">
+                <div className="sn-filter-control flex min-h-12 items-center gap-3 rounded-xl border px-3 py-2">
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm text-amber-100">Connexions minimales</span>
                     <span className="block text-[11px] text-amber-200/50">Cache les fiches trop peu reliées</span>
@@ -1429,7 +1456,7 @@ export function SheetNetwork({
                       aria-label="Moins de connexions minimales"
                       disabled={effectiveMinDegree <= 0}
                       onClick={() => setMinDegree(Math.max(0, effectiveMinDegree - 1))}
-                      className="flex size-11 cursor-pointer items-center justify-center rounded-lg border border-amber-900/40 bg-neutral-900 text-lg text-amber-100 active:bg-neutral-800 disabled:cursor-default disabled:opacity-30"
+                      className="sn-filter-control flex size-10 cursor-pointer items-center justify-center rounded-lg border text-lg disabled:cursor-default disabled:opacity-30"
                     >
                       −
                     </button>
@@ -1439,7 +1466,7 @@ export function SheetNetwork({
                       aria-label="Plus de connexions minimales"
                       disabled={effectiveMinDegree >= maxDegree}
                       onClick={() => setMinDegree(Math.min(maxDegree, effectiveMinDegree + 1))}
-                      className="flex size-11 cursor-pointer items-center justify-center rounded-lg border border-amber-900/40 bg-neutral-900 text-lg text-amber-100 active:bg-neutral-800 disabled:cursor-default disabled:opacity-30"
+                      className="sn-filter-control flex size-10 cursor-pointer items-center justify-center rounded-lg border text-lg disabled:cursor-default disabled:opacity-30"
                     >
                       +
                     </button>
@@ -1450,7 +1477,7 @@ export function SheetNetwork({
               {presentCategoryKeys.size > 0 && (
                 <section>
                   <h3 className="mb-2 text-[11px] uppercase tracking-[0.15em] text-amber-200/50">Catégories</h3>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="sn-filter-options flex flex-wrap gap-2">
                     {categories
                       .filter((category) => presentCategoryKeys.has(String(category.id)))
                       .map((category) => {
@@ -1460,7 +1487,7 @@ export function SheetNetwork({
                             key={key}
                             type="button"
                             onClick={() => toggleCategory(key)}
-                            className={`${chip(!hiddenCategories.has(key))} min-h-11 px-4 text-sm`}
+                            className={`sn-filter-option ${chip(!hiddenCategories.has(key))} min-h-10 px-3 text-sm`}
                             aria-pressed={!hiddenCategories.has(key)}
                           >
                             <span className="size-2.5 rounded-full" style={{ backgroundColor: category.color }} />
@@ -1472,7 +1499,7 @@ export function SheetNetwork({
                       <button
                         type="button"
                         onClick={() => toggleCategory(NO_CATEGORY)}
-                        className={`${chip(!hiddenCategories.has(NO_CATEGORY))} min-h-11 px-4 text-sm`}
+                        className={`sn-filter-option ${chip(!hiddenCategories.has(NO_CATEGORY))} min-h-10 px-3 text-sm`}
                         aria-pressed={!hiddenCategories.has(NO_CATEGORY)}
                       >
                         <span className="size-2.5 rounded-full" style={{ backgroundColor: FALLBACK_COLOR }} />
@@ -1484,7 +1511,7 @@ export function SheetNetwork({
               )}
             </div>
 
-            <div className="shrink-0 border-t border-amber-900/30 bg-neutral-950 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+            <div className="sn-filter-panel shrink-0 border-t px-4 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-2">
               <button
                 type="button"
                 onClick={() => setShowFilters(false)}
@@ -1509,6 +1536,24 @@ export function SheetNetwork({
             {isImmersive ? '⌄' : '⌃'}
           </button>
         )}
+        {shortcuts.map(({ key, label, icon: Icon, count, active, onClick }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={onClick}
+            className={`${iconBtn} relative ${active ? '!border-amber-600 !bg-amber-700 !text-amber-50' : ''}`}
+            aria-pressed={active}
+            aria-label={count != null ? `${label} (${count})` : label}
+            title={count != null ? `${label} (${count})` : label}
+          >
+            <Icon className="size-4" aria-hidden="true" />
+            {count != null && count > 0 && (
+              <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-600 px-1 text-[9px] font-semibold leading-4 text-amber-50 tabular-nums">
+                {count > 99 ? '99+' : count}
+              </span>
+            )}
+          </button>
+        ))}
         <button type="button" onClick={() => zoomBy(1.4)} className={iconBtn} aria-label="Zoom avant" title="Zoom avant">+</button>
         <button type="button" onClick={() => zoomBy(1 / 1.4)} className={iconBtn} aria-label="Zoom arrière" title="Zoom arrière">−</button>
         <button type="button" onClick={() => void fitView(true)} className={iconBtn} aria-label="Tout afficher" title="Tout afficher">⤢</button>
@@ -1643,6 +1688,15 @@ export function SheetNetwork({
               >
                 Ouvrir dans les fiches
               </button>
+              {onDeleteSheet && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteSheet(selectedSheet.id)}
+                  className="touch-target w-full cursor-pointer rounded-xl border border-red-900/60 bg-red-950/40 px-4 py-2 text-sm font-medium text-red-300 transition hover:bg-red-900/50"
+                >
+                  Supprimer la fiche
+                </button>
+              )}
             </div>
           </div>
         </div>

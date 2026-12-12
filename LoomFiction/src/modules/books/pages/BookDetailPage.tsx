@@ -5,12 +5,22 @@ import { useBook } from '../hooks/useBook';
 import { useBookArcs } from '../hooks/useBookArcs';
 import { useBookDrafts } from '../hooks/useBookDrafts';
 import { DraftWorkspace } from '../components/DraftWorkspace';
+import { KIND_DEFAULT_TITLE } from '../utils/draftKinds';
+import { SheetPicker } from '../components/SheetPicker';
+import { SheetPinPanel } from '../components/SheetPinPanel';
+import { useSheetPlacements } from '../hooks/useSheetPlacements';
+import { useSheetCards } from '../hooks/useSheetCards';
+import { useArcLayout } from '../hooks/useArcLayout';
+import { scopedPositions } from '../utils/arcLayout';
+import { htmlToText } from '../../../utils/versions/htmlText';
+import { useSheets } from '../../sheets/hooks/useSheets';
+import { useCategories } from '../../categories/hooks/useCategories';
 import { useChapters } from '../../chapters/hooks/useChapter';
 import { ChapterModal } from '../../chapters/components/ChapterModal';
 import { BookEditModal } from '../components/BookEditModal';
 import { BookChapterList } from '../components/BookChapterList';
 import { ArcOverviewGraph, type NodeRef } from '../components/ArcOverviewGraph';
-import { ArcChapterGraph } from '../components/ArcChapterGraph';
+import { ArcChapterGraph, type SheetPin } from '../components/ArcChapterGraph';
 import { ArcToolbar } from '../components/ArcToolbar';
 import { ArcEditorPanel, type ArcDraft } from '../components/ArcEditorPanel';
 import { ArcSelectionPanel } from '../components/ArcSelectionPanel';
@@ -19,14 +29,14 @@ import { useConfirm, useToast } from '../../../components/feedback/FeedbackProvi
 import { offlineArcService } from '../../../services/offlineArcService';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { ARC_LINK_TYPES, ARC_PALETTE, type ArcLinkType, type GraphSelection } from '../../../types/arc';
+import type { DraftChapterKind } from '../../../types/draft';
 import { IconAdd, IconBack, IconBook, IconClose, IconLayers, IconList, IconSettings } from '../../../components/icons';
 import { ActionButton } from '../../../components/ActionButton';
 import { DrawerHeader, DrawerShell } from '../../../components/Drawer';
 import { PageMessage } from '../components/layout/PageShell';
-import { KIND_DEFAULT_TITLE } from '../utils/draftKinds';
-import type { DraftChapterKind } from '../../../types/draft';
 
-const TOOLBAR_COLLAPSED_KEY = 'plotweaver:arc-toolbar-collapsed';
+const TOOLBAR_COLLAPSED_KEY = 'loomfiction:arc-toolbar-collapsed';
+
 
 const DEFAULT_THREADS = ['#d97706', '#b45309', '#92400e', '#b45309', '#d97706'];
 
@@ -88,25 +98,7 @@ export function BookDetailPage() {
   const [selectedDraftLinkId, setSelectedDraftLinkId] = useState<number | null>(null);
   const [selection, setSelection] = useState<GraphSelection | null>(null);
   const [editor, setEditor] = useState<EditorState>(null);
-  const [draftItemId, setDraftItemId] = useState<number | null>(null);
-  // La bande d’outils (liens, plans) se masque ; le choix est gardé d’une visite à l’autre.
-  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const toggleToolbar = () => {
-    const next = !toolbarCollapsed;
-    setToolbarCollapsed(next);
-    try {
-      localStorage.setItem(TOOLBAR_COLLAPSED_KEY, next ? '1' : '0');
-    } catch {
-      /* stockage indisponible : le choix vaut pour cette session seulement */
-    }
-  };
+  const [editingDraftItemId, setEditingDraftItemId] = useState<number | null>(null);
 
   const sortedChapters = useMemo(
     () => [...chapters].sort((a, b) => a.chapter_number - b.chapter_number),
@@ -115,6 +107,7 @@ export function BookDetailPage() {
 
   const focusArc = arcs.find((a) => a.id === focusArcId) ?? null;
   const focusDraftArc = draftData?.arcs.find((a) => a.id === focusDraftArcId) ?? null;
+  const editingDraftItem = draftData?.chapters.find((c) => c.id === editingDraftItemId) ?? null;
 
   const focusChapters = useMemo(
     () => (focusArc ? sortedChapters.filter((c) => focusArc.chapterIds.includes(c.id)) : []),
@@ -126,14 +119,66 @@ export function BookDetailPage() {
     return sortedChapters.filter((c) => !assigned.has(c.id)).length;
   }, [arcs, sortedChapters]);
 
-  if (focusArcId != null && !focusArc) {
-    setFocusArcId(null);
-  }
-  if (focusDraftArcId != null && !focusDraftArc) {
-    setFocusDraftArcId(null);
-  }
+  // ---- Plan « fiches » (3e plan) ----
+  const { sheets, isLoading: sheetsLoading } = useSheets();
+  const { categories } = useCategories();
+  const sheetPlane = useSheetPlacements(bookId);
+  const { cardsBySheet } = useSheetCards();
+  const arcLayout = useArcLayout(bookId);
+  // Vue générale sur mobile : positions propres à l’appareil (celles du serveur restent celles du grand écran).
+  const overviewLocalPositions = useMemo(
+    () => scopedPositions(arcLayout.positions, 'overview:v'),
+    [arcLayout.positions],
+  );
+  const [selectedSheetId, setSelectedSheetId] = useState<number | null>(null);
+  const [isSheetPickerOpen, setIsSheetPickerOpen] = useState(false);
+
+  const sheetArcType: 'official' | 'draft' | null = focusDraftArc ? 'draft' : focusArc ? 'official' : null;
+  const sheetArcId = focusDraftArc?.id ?? focusArc?.id ?? null;
+  const sheetArcName = focusDraftArc?.name ?? focusArc?.name ?? '';
+
+  // Une disposition par orientation : ce qu’on déplace sur mobile ne bouleverse pas le grand écran, et inversement.
+  const layoutScope =
+    sheetArcType != null && sheetArcId != null ? `${sheetArcType}:${sheetArcId}:${vertical ? 'v' : 'h'}` : null;
+  const nodePositions = useMemo(
+    () => scopedPositions(arcLayout.positions, layoutScope),
+    [arcLayout.positions, layoutScope],
+  );
+  const elementLinks = useMemo(
+    () => arcLayout.links.filter((l) => l.scope === layoutScope).map((l) => ({ id: l.id, from: l.from, to: l.to })),
+    [arcLayout.links, layoutScope],
+  );
+
+  const sheetPins = useMemo<SheetPin[]>(() => {
+    if (sheetArcType == null || sheetArcId == null) return [];
+    return sheetPlane.placements
+      .filter((p) => p.arcType === sheetArcType && p.arcId === sheetArcId)
+      .flatMap((p) => {
+        const sheet = sheets.find((s) => s.id === p.sheetId);
+        if (!sheet) return []; // fiche supprimée entre-temps : ignorée
+        const category = categories.find((c) => c.id === sheet.categoryId);
+        const cards = (cardsBySheet.get(sheet.id) ?? []).map((c) => ({
+          id: c.id,
+          name: c.name,
+          text: htmlToText(c.description ?? '').replace(/\s+/g, ' ').trim(),
+        }));
+        return [{ id: sheet.id, name: sheet.name, color: category?.color || '#d97706', expanded: Boolean(p.expanded), cards }];
+      });
+  }, [sheetPlane.placements, sheetArcType, sheetArcId, sheets, categories, cardsBySheet]);
+
+  const selectedSheet = selectedSheetId != null ? (sheets.find((s) => s.id === selectedSheetId) ?? null) : null;
+  const selectedSheetCategory = selectedSheet
+    ? (categories.find((c) => c.id === selectedSheet.categoryId) ?? null)
+    : null;
+
+  const toggleSheetOnArc = (sheetId: number) => {
+    if (sheetArcType == null || sheetArcId == null) return;
+    sheetPlane.toggle({ sheetId, arcType: sheetArcType, arcId: sheetArcId });
+  };
 
   const resetTransient = useCallback(() => {
+    setSelectedSheetId(null);
+    setIsSheetPickerOpen(false);
     setSelection(null);
     setSelectedDraftLinkId(null);
     setEditor(null);
@@ -145,57 +190,23 @@ export function BookDetailPage() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (isDraftWorkspaceOpen) {
-        // L’atelier est au premier plan : Échap revient à la liste, puis le ferme.
-        if (draftItemId != null) setDraftItemId(null);
-        else setIsDraftWorkspaceOpen(false);
-        return;
-      }
-      if (editor) setEditor(null);
+      if (isSheetPickerOpen) setIsSheetPickerOpen(false);
+      else if (editingDraftItem) setEditingDraftItemId(null);
+      else if (selectedSheetId != null) setSelectedSheetId(null);
+      else if (editor) setEditor(null);
       else if (selection) setSelection(null);
       else if (selectedDraftLinkId != null) setSelectedDraftLinkId(null);
       else if (linkFromRef != null) setLinkFromRef(null);
       else if (linkMode) setLinkMode(false);
       else if (isPickerOpen) setIsPickerOpen(false);
-      else if (focusArcId != null || focusDraftArcId != null) {
+      else if (focusArc || focusDraftArc) {
         setFocusArcId(null);
         setFocusDraftArcId(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editor, selection, selectedDraftLinkId, linkFromRef, linkMode, isPickerOpen, focusArcId, focusDraftArcId, isDraftWorkspaceOpen, draftItemId]);
-
-  const closeDraftWorkspace = () => {
-    setIsDraftWorkspaceOpen(false);
-    setDraftItemId(null);
-  };
-
-  /** Ouvre l’atelier directement sur l’éditeur d’un élément (ou sur la liste si null). */
-  const openDraftItem = (itemId: number | null) => {
-    setDraftItemId(itemId);
-    if (itemId != null) {
-      setIsListOpen(false);
-      setIsPickerOpen(false);
-      setIsDraftWorkspaceOpen(true);
-    }
-  };
-
-  /** Raccourci « + Ajouter » du graphe : crée le type choisi dans l’arc ouvert, puis l’ouvre dans l’éditeur. */
-  const handleAddDraftItem = async (kind: DraftChapterKind) => {
-    const target = focusDraftArc
-      ? { arcId: focusDraftArc.id, arcType: 'draft' as const }
-      : focusArc
-        ? { arcId: focusArc.id, arcType: 'official' as const }
-        : { arcId: null, arcType: null };
-    try {
-      const created = await createDraftChapter({ kind, title: KIND_DEFAULT_TITLE[kind], ...target });
-      if (created) openDraftItem(created.id);
-    } catch (err) {
-      console.error('Erreur création de l’élément brouillon :', err);
-      toast.error('Impossible de créer l’élément.');
-    }
-  };
+  }, [isSheetPickerOpen, selectedSheetId, editingDraftItem, editor, selection, selectedDraftLinkId, linkFromRef, linkMode, isPickerOpen, focusArc, focusDraftArc]);
 
   const openArc = (arcId: number) => {
     resetTransient();
@@ -297,6 +308,24 @@ export function BookDetailPage() {
       return;
     }
     setEditor({ mode: 'edit', target: 'draft', draftArcId });
+  };
+
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleToolbar = () => {
+    const next = !toolbarCollapsed;
+    setToolbarCollapsed(next);
+    try {
+      localStorage.setItem(TOOLBAR_COLLAPSED_KEY, next ? '1' : '0');
+    } catch {
+      /* stockage indisponible : le choix vaut pour cette session seulement */
+    }
   };
 
   const commitPositions = async (positions: Record<number, { x: number; y: number }>) => {
@@ -410,6 +439,34 @@ export function BookDetailPage() {
     toast.success('Brouillon supprimé');
   };
 
+  const openDraftItem = (itemId: number | null) => {
+    if (itemId == null) {
+      setEditingDraftItemId(null);
+      return;
+    }
+    // L’éditeur vit dans l’atelier : on ouvre l’atelier directement sur cet élément.
+    setIsListOpen(false);
+    setIsPickerOpen(false);
+    setIsDraftWorkspaceOpen(true);
+    setEditingDraftItemId(itemId);
+  };
+
+  const addDraftItem = async (kind: DraftChapterKind) => {
+    const target = focusDraftArc
+      ? { arcId: focusDraftArc.id, arcType: 'draft' as const }
+      : focusArc
+        ? { arcId: focusArc.id, arcType: 'official' as const }
+        : null;
+    if (!target) return;
+    try {
+      const created = await createDraftChapter({ ...target, kind, title: KIND_DEFAULT_TITLE[kind] });
+      if (created) openDraftItem(created.id);
+    } catch (err) {
+      console.error('Erreur création de l’élément brouillon :', err);
+      toast.error('Impossible de créer cet élément.');
+    }
+  };
+
   const handleToggleChapter = async (chapterId: number, included: boolean) => {
     if (!focusArc) return;
     try {
@@ -499,8 +556,8 @@ export function BookDetailPage() {
               onClick={() => {
                 setIsListOpen(false);
                 setIsPickerOpen(false);
-                if (isDraftWorkspaceOpen) closeDraftWorkspace();
-                else setIsDraftWorkspaceOpen(true);
+                setEditingDraftItemId(null);
+                setIsDraftWorkspaceOpen((v) => !v);
               }}
             />
             <ActionButton icon={IconAdd} label="Chapitre" tone="primary" onClick={() => setIsChapterModalOpen(true)} />
@@ -511,50 +568,64 @@ export function BookDetailPage() {
 
       {!toolbarCollapsed && (
         <div className="relative z-20">
-        <ArcToolbar
-          arcs={arcs}
-          arcLinks={arcLinks}
-          focusArc={focusArc}
-          focusDraftArc={focusDraftArc}
-          linkMode={linkMode}
-          linkType={linkType}
-          manualLayout={arcs.some((a) => typeof a.x === 'number' && typeof a.y === 'number')}
-          unassignedCount={unassignedCount}
-          pickerOpen={isPickerOpen}
-          layers={draftData?.layers}
-          onToggleLayer={(key, value) => void updateLayerSettings({ [key]: value })}
-          onBack={backToOverview}
-          onOpenArc={openArc}
-          onCreateArc={startCreateOfficial}
-          onCreateDraftArc={startCreateDraft}
-          onToggleLinkMode={toggleLinkMode}
-          onLinkType={setLinkType}
-          onAutoLayout={() => void handleAutoLayout()}
-          onEditArc={() => focusArc && setEditor({ mode: 'edit', target: 'official', arcId: focusArc.id })}
-          onEditDraftArc={() =>
-            focusDraftArc && setEditor({ mode: 'edit', target: 'draft', draftArcId: focusDraftArc.id })
-          }
-          onDeleteArc={() => void handleDeleteArc()}
-          onDeleteDraftArc={() => void handleDeleteFocusedDraftArc()}
-          onTogglePicker={() => {
-            setIsListOpen(false);
-            setIsPickerOpen((v) => !v);
-          }}
-          onShowUnassigned={() => {
-            setIsPickerOpen(false);
-            setIsListOpen(true);
-          }}
-        />
-        <button
-          type="button"
-          onClick={toggleToolbar}
-          aria-expanded="true"
-          aria-label="Masquer la barre d’outils"
-          title="Masquer la barre d’outils"
-          className="absolute left-3 top-full z-20 mt-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-amber-700/50 bg-neutral-950/90 text-amber-200 shadow-lg backdrop-blur-md transition hover:bg-neutral-800"
-        >
-          <ChevronUp className="size-4" aria-hidden="true" />
-        </button>
+          <ArcToolbar
+            arcs={arcs}
+            arcLinks={arcLinks}
+            focusArc={focusArc}
+            focusDraftArc={focusDraftArc}
+            draftItemCount={
+              focusDraftArc
+                ? (draftData?.chapters ?? []).filter((c) => c.arcType === 'draft' && c.arcId === focusDraftArc.id).length
+                : 0
+            }
+            showSheets={sheetPlane.show}
+            sheetCount={sheetPins.length}
+            hasManualLayout={Object.keys(nodePositions).length > 0}
+            onResetLayout={() => layoutScope && arcLayout.resetPositions(layoutScope)}
+            onToggleSheets={() => sheetPlane.setShow(!sheetPlane.show)}
+            linkMode={linkMode}
+            linkType={linkType}
+            manualLayout={
+          vertical
+            ? Object.keys(overviewLocalPositions).length > 0
+            : arcs.some((a) => typeof a.x === 'number' && typeof a.y === 'number')
+        }
+            unassignedCount={unassignedCount}
+            pickerOpen={isPickerOpen}
+            layers={draftData?.layers}
+            onToggleLayer={(key, value) => void updateLayerSettings({ [key]: value })}
+            onBack={backToOverview}
+            onOpenArc={openArc}
+            onCreateArc={startCreateOfficial}
+            onCreateDraftArc={startCreateDraft}
+            onToggleLinkMode={toggleLinkMode}
+            onLinkType={setLinkType}
+            onAutoLayout={() => (vertical ? arcLayout.resetPositions('overview:v') : void handleAutoLayout())}
+            onEditArc={() => focusArc && setEditor({ mode: 'edit', target: 'official', arcId: focusArc.id })}
+            onEditDraftArc={() =>
+              focusDraftArc && setEditor({ mode: 'edit', target: 'draft', draftArcId: focusDraftArc.id })
+            }
+            onDeleteArc={() => void handleDeleteArc()}
+            onDeleteDraftArc={() => void handleDeleteFocusedDraftArc()}
+            onTogglePicker={() => {
+              setIsListOpen(false);
+              setIsPickerOpen((v) => !v);
+            }}
+            onShowUnassigned={() => {
+              setIsPickerOpen(false);
+              setIsListOpen(true);
+            }}
+          />
+          <button
+            type="button"
+            onClick={toggleToolbar}
+            aria-expanded="true"
+            aria-label="Masquer la barre d’outils"
+            title="Masquer la barre d’outils"
+            className="absolute left-3 top-full z-20 mt-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-amber-700/50 bg-neutral-950/90 text-amber-200 shadow-lg backdrop-blur-md transition hover:bg-neutral-800"
+          >
+            <ChevronUp className="size-4" aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -569,7 +640,7 @@ export function BookDetailPage() {
               onClick={toggleToolbar}
               aria-expanded="false"
               aria-label="Afficher la barre d’outils"
-              title="Afficher la barre d’outils (liens, plans)"
+              title="Afficher la barre d’outils (liens, plans, fiches)"
               className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-amber-200 transition hover:bg-neutral-800"
             >
               <ChevronDown className="size-4" aria-hidden="true" />
@@ -586,15 +657,39 @@ export function BookDetailPage() {
             layers={draftData?.layers}
             vertical={vertical}
             selection={selection}
-            onChapterClick={(chapterId) => setSelection({ type: 'chapter', id: chapterId })}
-            selectedDraftItemId={isDraftWorkspaceOpen ? draftItemId : null}
-            onDraftChapterClick={(itemId) => openDraftItem(itemId)}
+            onChapterClick={(chapterId) => {
+              setSelectedSheetId(null);
+              setSelection({ type: 'chapter', id: chapterId });
+            }}
+            showSheets={sheetPlane.show}
+            sheetPins={sheetPins}
+            selectedSheetId={selectedSheetId}
+            onSheetClick={(sheetId) => {
+              setSelection(null);
+              setSelectedSheetId(sheetId);
+            }}
+            onAddSheetClick={() => setIsSheetPickerOpen(true)}
+            onToggleSheetExpanded={(sheetId) => {
+              if (sheetArcType != null && sheetArcId != null) {
+                sheetPlane.toggleExpanded({ sheetId, arcType: sheetArcType, arcId: sheetArcId });
+              }
+            }}
+            nodePositions={nodePositions}
+            onMoveNode={(nodeKey, pos) => layoutScope && arcLayout.setPosition(layoutScope, nodeKey, pos)}
+            elementLinks={elementLinks}
+            onCreateElementLink={(from, to) => layoutScope && arcLayout.addLink(layoutScope, from, to)}
+            onDeleteElementLink={(linkId) => arcLayout.removeLink(linkId)}
+            selectedDraftItemId={editingDraftItemId}
+            onDraftChapterClick={openDraftItem}
             onAddClick={() => {
               setIsListOpen(false);
               setIsPickerOpen(true);
             }}
-            onAddDraftItemClick={(kind) => void handleAddDraftItem(kind)}
-            onBackgroundClick={() => setSelection(null)}
+            onAddDraftItemClick={(kind) => void addDraftItem(kind)}
+            onBackgroundClick={() => {
+              setSelection(null);
+              setSelectedSheetId(null);
+            }}
           />
         ) : (
           <ArcOverviewGraph
@@ -625,6 +720,8 @@ export function BookDetailPage() {
             onCreateDraftArc={startCreateDraft}
             onCommitPositions={commitPositions}
             onCommitDraftArcPosition={commitDraftArcPosition}
+            localPositions={overviewLocalPositions}
+            onCommitLocalPosition={(key, pos) => arcLayout.setPosition('overview:v', key, pos)}
             onCreateLink={(fromId, toId) => void linkArcs(fromId, toId)}
             onCreateDraftLink={(from, to) => void handleCreateDraftLinkBetween(from, to)}
             onBackgroundClick={() => {
@@ -636,7 +733,7 @@ export function BookDetailPage() {
         )}
 
         {linkMode && !activeFocusedArc && (
-          <div role="status" className="pointer-events-none absolute inset-x-2 top-2 z-10 flex justify-center font-sans">
+          <div role="status" className={`pointer-events-none absolute inset-x-2 z-10 flex justify-center font-sans ${toolbarCollapsed ? 'top-12' : 'top-2'}`}>
             <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-amber-500 bg-neutral-950/95 py-1.5 pl-3.5 pr-1.5 text-xs text-amber-100 shadow-xl backdrop-blur-md">
               <span className="min-w-0 truncate">
                 {linkFromLabel
@@ -674,6 +771,29 @@ export function BookDetailPage() {
               />
             </div>
           </aside>
+        )}
+
+        {selectedSheet && !selection && !editor && (
+          <SheetPinPanel
+            sheet={selectedSheet}
+            category={selectedSheetCategory}
+            arcName={sheetArcName}
+            cards={cardsBySheet.get(selectedSheet.id) ?? []}
+            expanded={Boolean(sheetPins.find((p) => p.id === selectedSheet.id)?.expanded)}
+            onToggleExpanded={() => {
+              if (sheetArcType != null && sheetArcId != null) {
+                sheetPlane.toggleExpanded({ sheetId: selectedSheet.id, arcType: sheetArcType, arcId: sheetArcId });
+              }
+            }}
+            onOpen={() => navigate(`/ideas/fiches/${selectedSheet.id}`)}
+            onRemove={() => {
+              if (sheetArcType != null && sheetArcId != null) {
+                sheetPlane.remove({ sheetId: selectedSheet.id, arcType: sheetArcType, arcId: sheetArcId });
+              }
+              setSelectedSheetId(null);
+            }}
+            onClose={() => setSelectedSheetId(null)}
+          />
         )}
 
         {selection && !editor && (
@@ -772,46 +892,64 @@ export function BookDetailPage() {
             </div>
           </DrawerShell>
         )}
-      </div>
 
-      {isDraftWorkspaceOpen && (
-        <DrawerShell label="Atelier de brouillons" side="right" size="lg">
-          <DrawerHeader
-            title="Atelier de brouillons"
-            subtitle="Chapitres provisoires, scènes et idées"
-            closeLabel="Fermer l’atelier de brouillons"
-            onClose={closeDraftWorkspace}
-          />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            <DraftWorkspace
-              data={draftData}
-              officialArcs={arcs.map((a) => ({ id: a.id, name: a.name, color: a.color }))}
-              initialScope={
-                focusDraftArcId != null
-                  ? `draft:${focusDraftArcId}`
-                  : focusArcId != null
-                    ? `official:${focusArcId}`
-                    : 'all'
-              }
-              openItemId={draftItemId}
-              onOpenItem={setDraftItemId}
-              onShowOnGraph={(draftArcId) => {
-                closeDraftWorkspace();
-                openDraftArc(draftArcId);
+        {isDraftWorkspaceOpen && (
+          <DrawerShell label="Atelier de brouillons" side="right" size="lg">
+            <DrawerHeader
+              title="Atelier de brouillons"
+              subtitle="Chapitres, scènes et idées pas encore dans le roman"
+              closeLabel="Fermer l’atelier de brouillons"
+              onClose={() => {
+                setEditingDraftItemId(null);
+                setIsDraftWorkspaceOpen(false);
               }}
-              onCreateDraftArc={createDraftArc}
-              onUpdateDraftArc={updateDraftArc}
-              onDeleteDraftArc={deleteDraftArc}
-              onCreateDraftChapter={createDraftChapter}
-              onUpdateDraftChapter={updateDraftChapter}
-              onDeleteDraftChapter={deleteDraftChapter}
-              onCreateDraftLink={createDraftLink}
-              onDeleteDraftLink={deleteDraftLink}
-              onToggleLayer={(key, checked) => updateLayerSettings({ [key]: checked })}
             />
-          </div>
-        </DrawerShell>
-      )}
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <DraftWorkspace
+                data={draftData}
+                officialArcs={arcs.map((a) => ({ id: a.id, name: a.name, color: a.color }))}
+                initialScope={focusDraftArc ? `draft:${focusDraftArc.id}` : focusArc ? `official:${focusArc.id}` : 'all'}
+                openItemId={editingDraftItemId}
+                onOpenItem={openDraftItem}
+                onShowOnGraph={(id: number) => {
+                  openDraftArc(id);
+                  setEditingDraftItemId(null);
+                  setIsDraftWorkspaceOpen(false);
+                }}
+                onCreateDraftArc={createDraftArc}
+                onUpdateDraftArc={updateDraftArc}
+                onDeleteDraftArc={deleteDraftArc}
+                onCreateDraftChapter={createDraftChapter}
+                onUpdateDraftChapter={updateDraftChapter}
+                onDeleteDraftChapter={deleteDraftChapter}
+                onCreateDraftLink={createDraftLink}
+                onDeleteDraftLink={deleteDraftLink}
+                onToggleLayer={(key, checked) => updateLayerSettings({ [key]: checked })}
+              />
+            </div>
+          </DrawerShell>
+        )}
+
+        {isSheetPickerOpen && sheetArcType != null && (
+          <DrawerShell label="Fiches de l’arc" side="right" size="lg">
+            <DrawerHeader
+              title="Placer des fiches"
+              subtitle={`Plan fiches · ${sheetArcName}`}
+              closeLabel="Fermer la sélection de fiches"
+              onClose={() => setIsSheetPickerOpen(false)}
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <SheetPicker
+                sheets={sheets}
+                categories={categories}
+                placedIds={new Set(sheetPins.map((p) => p.id))}
+                isLoading={sheetsLoading}
+                onToggle={toggleSheetOnArc}
+              />
+            </div>
+          </DrawerShell>
+        )}
+      </div>
 
       <ChapterModal
         isOpen={isChapterModalOpen}

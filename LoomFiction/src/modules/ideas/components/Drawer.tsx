@@ -11,7 +11,6 @@ interface ShellProps {
   children: ReactNode;
 }
 
-/** Tiroir : plein écran sur mobile, panneau latéral dès 640px. */
 export function DrawerShell({ label, side = 'left', size = 'md', children }: ShellProps) {
   const sideClass = side === 'left' ? 'left-0 sm:border-r' : 'right-0 sm:border-l';
   return (
